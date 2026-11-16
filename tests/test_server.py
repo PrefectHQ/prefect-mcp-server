@@ -18,7 +18,7 @@ from prefect_mcp_server.settings import settings
 pytestmark = pytest.mark.timeout(30)
 
 
-def test_logfire_instruments_mcp_with_service_name(
+def test_logfire_configures_service_name_and_sampling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configure_calls = []
@@ -108,11 +108,13 @@ async def test_all_prefect_tools_declare_submission_annotations(
     for tool in tools:
         assert tool.annotations is not None
         assert tool.annotations.title
-        assert tool.annotations.openWorldHint is False
-        assert tool.annotations.destructiveHint is (
+        assert tool.annotations.open_world_hint is False
+        assert tool.annotations.destructive_hint is (
             tool.name == "execution_plans_publish"
         )
-        assert tool.annotations.readOnlyHint is (tool.name != "execution_plans_publish")
+        assert tool.annotations.read_only_hint is (
+            tool.name != "execution_plans_publish"
+        )
 
 
 async def test_tool_descriptions_do_not_route_between_tools(
