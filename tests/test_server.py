@@ -1,5 +1,6 @@
 """Tests for Prefect MCP server."""
 
+import sys
 from uuid import UUID
 
 import pytest
@@ -42,6 +43,7 @@ def test_logfire_instruments_mcp_with_service_name(
 
     advanced = configure_calls[0].pop("advanced")
     assert advanced.exception_callback is server.scrub_mcp_exception
+    assert configure_calls[0].pop("console").output is sys.stderr
     assert configure_calls == [
         {
             "service_name": settings.logfire.service_name,

@@ -1,5 +1,6 @@
 """Prefect MCP Server - Clean implementation following FastMCP patterns."""
 
+import sys
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -68,6 +69,8 @@ def _configure_logfire() -> None:
         sampling=sampling,
         scrubbing=MCP_SCRUBBING,
         advanced=logfire.AdvancedOptions(exception_callback=scrub_mcp_exception),
+        # stdout carries the stdio transport's JSON-RPC stream.
+        console=logfire.ConsoleOptions(output=sys.stderr),
     )
     # FastMCP's duplicate client/server spans copy raw errors into status
     # descriptions, outside Logfire's scrubber. Keep the SDK request spans.
