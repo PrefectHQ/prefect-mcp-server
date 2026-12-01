@@ -11,9 +11,12 @@ from prefect_mcp_server._prefect_client.client import get_prefect_client
 from prefect_mcp_server._prefect_client.utils import is_detail_query
 from prefect_mcp_server.types import (
     DeploymentDetail,
+    DeploymentInfo,
+    FlowRunDetail,
     FlowRunsResult,
     LogEntry,
     LogsResult,
+    WorkPoolInfo,
 )
 
 # Log level mapping from Python logging levels to readable names
@@ -254,7 +257,7 @@ async def get_flow_runs(
                             work_pool_cache[pool_name] = result["work_pool"]
 
             # Format the flow runs
-            flow_run_list = []
+            flow_run_list: list[FlowRunDetail] = []
             for flow_run in flow_runs:
                 # Get flow name from labels
                 flow_name_from_labels = None
@@ -269,7 +272,7 @@ async def get_flow_runs(
                     duration = (flow_run.end_time - flow_run.start_time).total_seconds()
 
                 # Build flow run dict - compact by default
-                run: dict[str, Any] = {
+                run: FlowRunDetail = {
                     "id": str(flow_run.id),
                     "name": flow_run.name,
                     "flow_name": flow_name_from_labels,
@@ -308,7 +311,7 @@ async def get_flow_runs(
                     run["infrastructure_pid"] = flow_run.infrastructure_pid
 
                     # Get inlined deployment and work pool info
-                    deployment = None
+                    deployment: DeploymentInfo | None = None
                     if flow_run.deployment_id:
                         full_deployment = deployment_cache.get(
                             str(flow_run.deployment_id)
@@ -324,7 +327,7 @@ async def get_flow_runs(
                             }
                     run["deployment"] = deployment
 
-                    work_pool = None
+                    work_pool: WorkPoolInfo | None = None
                     if flow_run.work_pool_name:
                         full_work_pool = work_pool_cache.get(flow_run.work_pool_name)
                         if full_work_pool:
