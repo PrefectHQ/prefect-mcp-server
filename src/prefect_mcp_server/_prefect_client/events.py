@@ -76,7 +76,7 @@ async def fetch_events(
     try:
         async with get_prefect_client(workspace_id=workspace_id) as client:
             # Build the filter
-            filter_dict = {}
+            filter_dict: dict[str, dict[str, Any]] = {}
             if event_prefix:
                 filter_dict["event"] = {"prefix": [event_prefix]}
 
