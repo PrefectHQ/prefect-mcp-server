@@ -13,7 +13,7 @@ OpenAI and a TurboPuffer vector store.
 ## Prerequisites
 
 1. A TurboPuffer API key with access to the Prefect documentation namespace
-2. Python 3.10+
+2. Python 3.11+
 
 Set the following environment variables:
 
