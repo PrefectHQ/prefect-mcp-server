@@ -11,7 +11,7 @@ from unittest.mock import patch
 import logfire
 import mcp.types as mt
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools import ToolResult
@@ -93,9 +93,15 @@ async def _exercise_server():
     with patch.object(logfire, "configure", capture):
         from prefect_mcp_server import server
 
+    operations = logging.getLogger("fastmcp.server.mixins.mcp_operations")
+    filters = list(operations.filters)
     mcp = server.build_prefect_mcp_server(
-        include_docs_proxy=False, include_cloud_tools=False
+        name="Shared name", include_docs_proxy=False, include_cloud_tools=False
     )
+    assert operations.filters == filters
+    stream = StringIO()
+    operations.addHandler(logging.StreamHandler(stream))
+    operations.setLevel(logging.DEBUG)
     output = {
         "success": True,
         "truncated": False,
@@ -121,10 +127,15 @@ async def _exercise_server():
             RuntimeError("mcp-fixture-unexpected"),
             asyncio.CancelledError("mcp-fixture-cancellation"),
         ],
-    ):
+    ) as get_flows:
         async with Client(mcp) as client:
+            await client.list_tools()
             result = await client.call_tool(
                 "get_flows", {"filter": {"name": {"like_": "mcp-fixture-input"}}}
+            )
+            assert (
+                get_flows.call_args.kwargs["filter"]["name"]["like_"]
+                == "mcp-fixture-input"
             )
             assert result.structured_content == output
             invalid = await client.call_tool(
@@ -185,6 +196,21 @@ async def _exercise_server():
     assert "gen_ai.tool.name" not in (app.attributes or {})
     assert app.status.status_code == StatusCode.ERROR
     assert "application detail" in app.to_json()
+
+    # Only this server's call_tool handler is filtered, even when another
+    # server shares its display name and emits the same message template.
+    logs = stream.getvalue()
+    assert "mcp-fixture-" not in logs
+    assert "unknown_tool" not in logs
+    assert "[Shared name] Handler called: list_tools" in logs
+    assert logs.count("Handler called: call_tool get_flows") == 6
+    assert logs.count("Handler called: call_tool <unknown>") == 1
+    async with Client(FastMCP(mcp.name)) as other:
+        await other.session.call_tool("unrelated", {"marker": "kept"})
+    assert (
+        "Handler called: call_tool unrelated with {'marker': 'kept'}"
+        in stream.getvalue()
+    )
 
 
 if __name__ == "__main__":
