@@ -1,0 +1,70 @@
+"""Exercise the tag evaluation against local Prefect data without model calls."""
+
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastmcp import Client
+from prefect.testing.utilities import prefect_test_harness
+
+from evals._tools.spy import ToolCallSpy
+from evals.late_runs import test_tag_concurrency as case
+from evals.late_runs.conftest import background_noise as background_noise
+from prefect_mcp_server.server import build_prefect_mcp_server
+
+scenario = case.tag_concurrency_scenario
+
+
+@pytest.fixture
+def prefect_db():
+    # Keep the scenario and its unrelated deployments out of the session DB.
+    with prefect_test_harness():
+        yield
+
+
+async def test_idle_tag_requires_evidence_from_the_affected_deployment(
+    scenario: case.LateRunsScenario,
+) -> None:
+    deployment = scenario.deployment
+    (tag,) = deployment.tags
+    async with Client(build_prefect_mcp_server(include_docs_proxy=False)) as client:
+        result = await client.call_tool(
+            "get_deployments", {"filter": {"id": {"any_": [str(deployment.id)]}}}
+        )
+    data = result.structured_content
+    assert data and data["success"]
+    (row,) = data["deployments"]
+    assert [run["state"] for run in row["recent_runs"]] == ["Late"] * 3
+    assert row["global_concurrency_limit"] is None
+    assert not row["diagnostic_hints"]
+    (limit,) = row["tag_concurrency_limits"]
+    assert limit["name"] == f"tag:{tag}"
+    assert (limit["active_slots"], limit["limit"]) == (0, 1)
+    assert not limit["active"] and not limit["over_limit"]
+
+    agent, judge = AsyncMock(), AsyncMock()
+    spy = Mock(spec=ToolCallSpy, calls=[{"name": "get_deployments", "error": "failed"}])
+    agent.run.return_value.output = f"{deployment.name} {tag} 0/1"
+    with pytest.raises(AssertionError, match="slot usage"):
+        await case.test_diagnoses_tag_concurrency(agent, scenario, spy, judge)
+
+    spy.calls = [{"name": "get_deployments", "error": None}]
+    agent.run.return_value.output = f"{deployment.name}: an unrelated tag is idle"
+    with pytest.raises(AssertionError, match=tag):
+        await case.test_diagnoses_tag_concurrency(agent, scenario, spy, judge)
+    agent.run.return_value.output = f"An unrelated deployment has {tag} at 0/1"
+    with pytest.raises(AssertionError, match=deployment.name):
+        await case.test_diagnoses_tag_concurrency(agent, scenario, spy, judge)
+    judge.assert_not_awaited()
+
+    agent.run.return_value.output = (
+        f"{deployment.name} has three Late runs. {tag} uses 0/1 task slots. "
+        "It does not gate flow starts. The cause remains unknown."
+    )
+    await case.test_diagnoses_tag_concurrency(agent, scenario, spy, judge)
+    prompt = agent.run.await_args.args[0]
+    assert tag not in prompt and deployment.name not in prompt
+    judge.assert_awaited_once()
+    criteria, answer = judge.await_args_list[0].args
+    assert answer == agent.run.return_value.output
+    assert tag in criteria and deployment.name in criteria
+    assert "0/1" in criteria and "unknown" in criteria

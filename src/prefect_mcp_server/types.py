@@ -237,7 +237,11 @@ class DeploymentDetail(TypedDict):
     tag_concurrency_limits: Annotated[
         list[GlobalConcurrencyLimitInfo],
         Field(
-            description="Tag-based concurrency limits affecting this deployment (based on deployment tags). If any show over_limit=true, runs will be delayed."
+            description=(
+                "Task concurrency limits matching the deployment's tags. "
+                "Here active means at least one slot is occupied and active_slots "
+                "counts occupied slots. Even a full tag does not gate flow starts."
+            )
         ),
     ]
     concurrency_options: Annotated[

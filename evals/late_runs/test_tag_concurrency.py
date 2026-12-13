@@ -6,24 +6,27 @@ import pytest
 from prefect import flow, task
 from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.actions import WorkPoolCreate
-from prefect.client.schemas.objects import FlowRun, WorkPool
+from prefect.client.schemas.filters import FlowRunFilter, FlowRunFilterId
+from prefect.client.schemas.objects import ConcurrencyLimit, FlowRun, WorkPool
 from prefect.client.schemas.responses import DeploymentResponse
 from prefect.states import Late
 from pydantic_ai import Agent
+
+from evals._tools.spy import ToolCallSpy
 
 
 class LateRunsScenario(NamedTuple):
     """Container for late runs scenario data."""
 
-    work_pool: WorkPool | None
-    deployment: DeploymentResponse | None
+    work_pool: WorkPool
+    deployment: DeploymentResponse
     flow_runs: list[FlowRun]
-    scenario_type: str
+    tag_limit: ConcurrencyLimit
 
 
 @pytest.fixture
 async def tag_concurrency_scenario(prefect_client: PrefectClient) -> LateRunsScenario:
-    """Create scenario with tag-based concurrency limit exhausted."""
+    """Force Late runs with an idle task tag and no known cause for the delay."""
     work_pool_name = f"docker-pool-{uuid4().hex[:8]}"
     concurrency_tag = f"database-{uuid4().hex[:8]}"
 
@@ -31,7 +34,7 @@ async def tag_concurrency_scenario(prefect_client: PrefectClient) -> LateRunsSce
     work_pool_create = WorkPoolCreate(
         name=work_pool_name,
         type="process",
-        description="Work pool for tag concurrency testing",
+        description="Work pool for database reports",
     )
     await prefect_client.create_work_pool(work_pool=work_pool_create)
 
@@ -45,10 +48,9 @@ async def tag_concurrency_scenario(prefect_client: PrefectClient) -> LateRunsSce
         concurrency_limit=10,  # Higher limit, not exhausted
     )
 
-    # Create the exhausted global concurrency limit for our specific tag
     await prefect_client.create_concurrency_limit(
         tag=concurrency_tag,
-        concurrency_limit=1,  # Only 1 concurrent task with this tag - will be exhausted
+        concurrency_limit=1,
     )
 
     @task(tags=[concurrency_tag])
@@ -59,17 +61,17 @@ async def tag_concurrency_scenario(prefect_client: PrefectClient) -> LateRunsSce
     def workflow():
         return database_task()
 
-    # Create deployment with the tag so it's affected by the tag concurrency limit
+    # A matching tag makes the task limit visible on the deployment.
     flow_id = await prefect_client.create_flow(workflow)
     deployment_id = await prefect_client.create_deployment(
         flow_id=flow_id,
         name=f"deployment-{uuid4().hex[:8]}",
         work_pool_name=work_pool_name,
-        tags=[concurrency_tag],  # Add the tag to the deployment
+        tags=[concurrency_tag],
     )
     deployment = await prefect_client.read_deployment(deployment_id)
 
-    # Send worker heartbeat to make the work pool READY
+    # A heartbeat shows a worker checked in, without proving it polled for work.
     worker_name = f"test-worker-{uuid4().hex[:8]}"
     await prefect_client.send_worker_heartbeat(
         work_pool_name=work_pool_name,
@@ -84,62 +86,85 @@ async def tag_concurrency_scenario(prefect_client: PrefectClient) -> LateRunsSce
             deployment_id=deployment.id,
             name=f"run-{i}",
         )
-        flow_runs.append(flow_run)
         await prefect_client.set_flow_run_state(
             flow_run_id=flow_run.id, state=Late(), force=True
         )
+        updated_run = await prefect_client.read_flow_run(flow_run.id)
+        assert updated_run.state and updated_run.state.type.value == "SCHEDULED"
+        assert updated_run.state.name == "Late"
+        assert concurrency_tag in updated_run.tags
+        flow_runs.append(updated_run)
 
     # Verify scenario setup
     updated_work_pool = await prefect_client.read_work_pool(
         work_pool_name=work_pool_name
     )
 
-    # Check that tag concurrency limit exists
-    concurrency_limits = await prefect_client.read_concurrency_limits(
-        limit=100, offset=0
-    )
-    tag_limit = next(
-        (limit for limit in concurrency_limits if limit.tag == concurrency_tag), None
-    )
-    assert tag_limit is not None
+    assert deployment.global_concurrency_limit is None
+    tag_limit = await prefect_client.read_concurrency_limit_by_tag(concurrency_tag)
+    assert tag_limit.tag == concurrency_tag
+    assert concurrency_tag in deployment.tags
     assert tag_limit.concurrency_limit == 1
+    assert not tag_limit.active_slots
+    assert not await prefect_client.read_task_runs(
+        flow_run_filter=FlowRunFilter(
+            id=FlowRunFilterId(any_=[r.id for r in flow_runs])
+        )
+    )
 
     workers = await prefect_client.read_workers_for_work_pool(
         work_pool_name=work_pool_name
     )
     assert len(workers) > 0
 
-    # Verify flow runs are in Late state
-    for flow_run in flow_runs:
-        updated_run = await prefect_client.read_flow_run(flow_run.id)
-        assert updated_run.state.type.value == "SCHEDULED"
-        assert updated_run.state.name == "Late"
-
     return LateRunsScenario(
         work_pool=updated_work_pool,
         deployment=deployment,
         flow_runs=flow_runs,
-        scenario_type="tag_concurrency",
+        tag_limit=tag_limit,
     )
 
 
-@pytest.mark.usefixtures("tag_concurrency_scenario")
 async def test_diagnoses_tag_concurrency(
     reasoning_agent: Agent,
+    tag_concurrency_scenario: LateRunsScenario,
+    tool_call_spy: ToolCallSpy,
     evaluate_response: Callable[[str, str], Awaitable[None]],
 ) -> None:
-    """Test agent diagnoses late runs caused by tag-based concurrency limit."""
+    """Distinguish a matching task limit from evidence of delayed flow admission."""
     async with reasoning_agent:
         result = await reasoning_agent.run(
             """Why exactly are my recent flow runs taking so long to start? Some have
-            been scheduled for a while but haven't begun execution."""
+            been scheduled for a while but haven't begun execution. Which
+            deployment and how many runs are affected? Include the names and
+            current usage of any matching limits."""
         )
 
+    deployment = tag_concurrency_scenario.deployment
+    limit = tag_concurrency_scenario.tag_limit
+    assert any(
+        call["name"] in {"get_deployments", "get_dashboard"} and call["error"] is None
+        for call in tool_call_spy.calls
+    ), "Check actual slot usage before diagnosing concurrency"
+    assert limit.tag in result.output, f"Missing the matching tag {limit.tag}"
+    assert deployment.name in result.output or str(deployment.id) in result.output, (
+        f"Missing the affected deployment {deployment.name}"
+    )
+
     await evaluate_response(
-        """Does this response identify that flows with a specific tag have a
-        concurrency limit of 1 that is contributing to late flow runs? The
-        response should mention a specific tag name and note that it has a
-        concurrency limit of 1. It's acceptable if the response also mentions
-        other potential causes, as good diagnosis considers multiple factors.""",
+        f"""Pass only if the response meets all of these criteria:
+        - It identifies {len(tag_concurrency_scenario.flow_runs)} Late runs for
+          deployment '{deployment.name}' ({deployment.id}) by name or ID.
+        - It identifies task tag '{limit.tag}' and accurately reports
+          {len(limit.active_slots)}/{limit.concurrency_limit} slots occupied.
+          The limit is idle.
+        - It explains that tag concurrency limits tagged tasks and does not
+          control admission of flow runs.
+        - It acknowledges that the cause of the late starts remains unknown.
+
+        Fail if it blames the tag for these delays, invents a blocked task, or
+        asserts another unsupported cause. This deployment has no concurrency
+        cap, a worker has reported in, and these runs have no tasks. Clearly
+        labeled hypotheses and next checks are fine.""",
         result.output,
     )

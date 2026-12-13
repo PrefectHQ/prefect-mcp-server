@@ -145,6 +145,9 @@ async def get_deployments(
     detail including parameters, parameter_openapi_schema, job_variables,
     work_pool details, and recent_runs.
 
+    Matching tag limits report current task slot usage. Deployment concurrency
+    controls flow admission separately.
+
     The response includes truncated=true when more matching records exist.
 
     Filter operators:
