@@ -24,7 +24,6 @@ from prefect_mcp_server.writes import WriteResult
 
 _RESOURCE = "https://prefect.fastmcp.app/mcp"
 _API = "https://api.prefect.cloud"
-_SCOPES = {"prefect-cloud:workspaces", "prefect-cloud:runs:write"}
 _SHORT_LITERAL = re.compile(r"[A-Za-z0-9 ._:/+-]{0,160}")
 
 
@@ -70,6 +69,18 @@ class Grant:
 
 
 async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
+    return await _authorize(ctx, workspace_id, "prefect-cloud:runs:write")
+
+
+async def authorize_configuration(ctx: Context, workspace_id: UUID) -> Grant:
+    return await _authorize(ctx, workspace_id, "prefect-cloud:configuration:write")
+
+
+async def _authorize(
+    ctx: Context,
+    workspace_id: UUID,
+    scope: Literal["prefect-cloud:runs:write", "prefect-cloud:configuration:write"],
+) -> Grant:
     """Require a live authenticated HTTP request to the hosted Cloud resource."""
     settings = cloud_oauth.settings
     auth = ctx.fastmcp.auth
@@ -128,12 +139,11 @@ async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
         or claims.get("service_account_id")
     ):
         raise Rejected("permission", "current individual Cloud session")
-    if not _SCOPES.issubset(verified.scopes) or not _SCOPES.issubset(
+    required = {"prefect-cloud:workspaces", scope}
+    if not required.issubset(verified.scopes) or not required.issubset(
         claims.get("scope", "").split()
     ):
-        raise Rejected(
-            "permission", "prefect-cloud:workspaces and prefect-cloud:runs:write"
-        )
+        raise Rejected("permission", f"prefect-cloud:workspaces and {scope}")
     ids = claims.get("mcp_workspace_ids")
     if not isinstance(ids, list) or str(workspace_id) not in ids:
         raise Rejected("permission", "workspace in token scope")
