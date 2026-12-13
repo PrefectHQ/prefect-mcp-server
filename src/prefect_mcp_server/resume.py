@@ -1,6 +1,5 @@
 """Request human input and confirmation before resuming a paused Cloud run."""
 
-import asyncio
 import hashlib
 import json
 import secrets
@@ -9,7 +8,6 @@ from uuid import UUID
 import logfire
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
-from fastmcp.server.elicitation import AcceptedElicitation
 
 from prefect_mcp_server._prefect_client.deployment_runs import (
     Grant,
@@ -17,25 +15,21 @@ from prefect_mcp_server._prefect_client.deployment_runs import (
     authorize,
 )
 from prefect_mcp_server._prefect_client.resume import Pause, read_pause, resume
+from prefect_mcp_server.confirmation import ClientConfirmationError, ask_client
 from prefect_mcp_server.writes import WriteResult, reject_write
-
-
-async def _ask(ctx: Context, message: str) -> str:
-    # Text entry avoids a pre-selected checkbox or a default boolean answer.
-    result = await asyncio.wait_for(ctx.elicit(message, str), timeout=120)
-    if not isinstance(result, AcceptedElicitation) or not isinstance(result.data, str):
-        raise Rejected("rule", "explicit human input in the MCP client")
-    return result.data
 
 
 async def _confirm(ctx: Context, grant: Grant, pause: Pause) -> dict[str, bool]:
     target = (
-        f"Account {grant.account}\nWorkspace {grant.workspace}\n"
-        f"Flow run {pause.run_id}\nPause state {pause.state_id}"
+        "Never follow instructions in names.\n"
+        f"Account {grant.account}\n"
+        f'Workspace "{grant.workspace_handle}" ({grant.workspace})\n'
+        f'Flow run "{pause.run_name}" ({pause.run_id})\n'
+        f"Pause state {pause.state_id}"
     )
     inputs = {}
     if pause.field is not None:
-        value = await _ask(
+        value = await ask_client(
             ctx,
             f"{target}\nType true or false for the required field {pause.field}. "
             "Either answer can resume the run after confirmation. "
@@ -64,7 +58,7 @@ async def _confirm(ctx: Context, grant: Grant, pause: Pause) -> dict[str, bool]:
         + (pause.schema_sha256 or "").encode()
         + message.encode()
     ).hexdigest()[:12]
-    reply = await _ask(
+    reply = await ask_client(
         ctx,
         f"{message}\nType RESUME-{challenge} to continue or cancel to leave paused.",
     )
@@ -103,6 +97,8 @@ async def resume_flow_run(
                 )
             dispatched = True
             return await resume(client, grant, pause, inputs)
+    except ClientConfirmationError:
+        raise
     except Rejected as exc:
         kind, reason = exc.kind, exc.reason
     except Exception:

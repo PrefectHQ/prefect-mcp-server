@@ -13,7 +13,11 @@ import httpx
 from prefect.input import keyset_from_base_key
 from pydantic import HttpUrl
 
-from prefect_mcp_server._prefect_client.deployment_runs import Grant, Rejected
+from prefect_mcp_server._prefect_client.deployment_runs import (
+    Grant,
+    Rejected,
+    confirmation_label,
+)
 from prefect_mcp_server.writes import WriteResult
 
 _UNSUPPORTED = "one required boolean named approved or value, without defaults"
@@ -23,6 +27,7 @@ _PAUSED = "a current pause on the selected flow run"
 @dataclass(frozen=True, repr=False)
 class Pause:
     run_id: UUID
+    run_name: str
     state_id: UUID
     reschedule: bool
     expires: float | None
@@ -94,6 +99,7 @@ async def read_pause(client: httpx.AsyncClient, run_id: UUID) -> Pause:
     run = response.raise_for_status().json()
     if run.get("id") != str(run_id) or run.get("state_type") != "PAUSED":
         raise Rejected("rule", _PAUSED)
+    run_name = confirmation_label(run.get("name"))
     state = run["state"]
     state_id = UUID(state["id"])
     details = state["state_details"]
@@ -136,7 +142,9 @@ async def read_pause(client: httpx.AsyncClient, run_id: UUID) -> Pause:
         raw = await _schema(client, run_id, expected["schema"])
         field = _field(raw)
         digest = hashlib.sha256(raw).hexdigest()
-    return Pause(run_id, state_id, reschedule, expires, pause_key, field, digest)
+    return Pause(
+        run_id, run_name, state_id, reschedule, expires, pause_key, field, digest
+    )
 
 
 def _verify_state(state: dict[str, Any], pause: Pause) -> UUID:

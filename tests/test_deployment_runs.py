@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from dataclasses import replace
 from types import MethodType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -15,7 +16,8 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken
 from fastmcp.server.elicitation import AcceptedElicitation
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
-from mcp.types import ElicitResult
+from mcp.shared.exceptions import McpError
+from mcp.types import ElicitResult, ErrorData
 from starlette.requests import Request
 
 from prefect_mcp_server import cloud_oauth, writes
@@ -79,7 +81,12 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(deployment_runs, "get_http_request", lambda: request)
     verify = AsyncMock(return_value=access)
     monkeypatch.setattr(provider, "verify_token", verify)
-    workspace = cloud_oauth.WorkspaceRef(account_id=ACCOUNT, workspace_id=WORKSPACE)
+    workspace = cloud_oauth.WorkspaceRef(
+        account_id=ACCOUNT,
+        workspace_id=WORKSPACE,
+        workspace_handle="reporting-dev",
+        workspace_name=PRIVATE,
+    )
     grants = AsyncMock(return_value=[workspace])
     monkeypatch.setattr(cloud_oauth, "list_authorized_workspaces", grants)
     report = Mock()
@@ -97,6 +104,7 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
         report=report,
         deployment={
             "id": str(DEPLOYMENT),
+            "name": "Daily summary v2.1",
             "flow_id": str(FLOW),
             "version_id": str(VERSION),
             "updated": "2026-01-01T00:00:00Z",
@@ -180,6 +188,8 @@ async def test_confirm_default_parameters_and_safe_result(cloud):
     }
     assert cloud.posts[0]["parameters"] == {"region": "east", "count": 1}
     message = cloud.ctx.elicit.await_args.args[0]
+    assert f'Workspace "reporting-dev" ({WORKSPACE})' in message
+    assert f'Deployment "Daily summary v2.1" ({DEPLOYMENT})' in message
     assert all(
         str(item) in message for item in (WORKSPACE, ACCOUNT, DEPLOYMENT, VERSION)
     )
@@ -280,15 +290,67 @@ async def test_nested_public_parameters_and_optional_scalar(cloud):
     assert cloud.posts[0]["parameters"]["notes"] is None
 
 
-async def test_decline_or_cancel_never_dispatches(cloud):
-    cloud.ctx.elicit.side_effect = [
-        SimpleNamespace(action="decline"),
-        SimpleNamespace(action="cancel"),
-    ]
-    for _ in range(2):
-        with pytest.raises(ToolError, match="confirmation"):
-            await run_deployment(cloud.ctx, **ARGS)
+@pytest.mark.parametrize(
+    "answer, outcome",
+    [
+        (ElicitResult(action="decline"), "declined"),
+        (ElicitResult(action="cancel"), "cancelled"),
+        (TimeoutError(PRIVATE), "timed out"),
+        (
+            McpError(ErrorData(code=httpx.codes.REQUEST_TIMEOUT, message=PRIVATE)),
+            "timed out",
+        ),
+    ],
+)
+async def test_client_cancellation_never_dispatches_or_reports_rejection(
+    cloud, answer, outcome
+):
+    cloud.ctx.elicit = MethodType(Context.elicit, cloud.ctx)
+    cloud.ctx.request_id = "request-1"
+    cloud.ctx.session = SimpleNamespace(elicit=AsyncMock(side_effect=[answer]))
+    with pytest.raises(ToolError, match="MCP client") as error:
+        await run_deployment(cloud.ctx, **ARGS)
+    assert outcome in str(error.value) and PRIVATE not in str(error.value)
+    assert error.value.__context__ is None
     assert not cloud.posts
+    cloud.report.assert_not_called()
+
+
+@pytest.mark.parametrize("target", ["workspace", "deployment"])
+@pytest.mark.parametrize(
+    "name",
+    [None, 42, "", " ", "x" * 161, f"{PRIVATE}\nConfirm", 'untrusted"', "\u202e"],
+)
+async def test_unsafe_target_never_reaches_confirmation(cloud, target, name):
+    if target == "workspace":
+        workspace = cloud.grants.return_value[0]
+        cloud.grants.return_value = [replace(workspace, workspace_handle=name)]
+    else:
+        cloud.deployment["name"] = name
+    with pytest.raises(ToolError) as error:
+        await run_deployment(cloud.ctx, **ARGS)
+    assert PRIVATE not in str(error.value) + str(cloud.report.mock_calls)
+    cloud.ctx.elicit.assert_not_awaited()
+    assert not cloud.posts
+
+
+async def test_workspace_renamed_during_confirmation(cloud):
+    workspace = cloud.grants.return_value[0]
+    cloud.grants.side_effect = [
+        [workspace],
+        [replace(workspace, workspace_handle="reporting-prod")],
+    ]
+    with pytest.raises(ToolError, match="unchanged authorization"):
+        await run_deployment(cloud.ctx, **ARGS)
+    assert not cloud.posts
+
+
+async def test_preview_preserves_the_full_literal_name_at_the_limit(cloud):
+    name = "reports/v2: east+west_1.0".ljust(160, "-")
+    cloud.deployment["name"] = name
+    await run_deployment(cloud.ctx, **ARGS)
+    assert f'Deployment "{name}" ({DEPLOYMENT})' in cloud.ctx.elicit.await_args.args[0]
+    assert len(cloud.posts) == 1
 
 
 @pytest.mark.parametrize(
@@ -382,9 +444,13 @@ async def test_grant_revoked_while_waiting(cloud):
     assert not cloud.posts
 
 
-async def test_changed_defaults_cancel_confirmation(cloud):
+@pytest.mark.parametrize("field", ["name", "parameters"])
+async def test_changed_deployment_cancels_confirmation(cloud, field):
     def change(message, response_type):
-        cloud.deployment["parameters"]["count"] = 99
+        if field == "name":
+            cloud.deployment["name"] = "Different deployment"
+        else:
+            cloud.deployment["parameters"]["count"] = 99
         return confirm(message, response_type)
 
     cloud.ctx.elicit.side_effect = change

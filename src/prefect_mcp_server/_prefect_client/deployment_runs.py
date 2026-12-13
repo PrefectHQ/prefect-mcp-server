@@ -24,6 +24,7 @@ from prefect_mcp_server.writes import WriteResult
 _RESOURCE = "https://prefect.fastmcp.app/mcp"
 _API = "https://api.prefect.cloud"
 _SCOPES = {"prefect-cloud:workspaces", "prefect-cloud:runs:write"}
+_SHORT_LITERAL = re.compile(r"[A-Za-z0-9 ._:/+-]{0,160}")
 
 
 class Rejected(Exception):
@@ -34,6 +35,17 @@ class Rejected(Exception):
         self.reason = reason
 
 
+def confirmation_label(value: object) -> str:
+    """Require a recognizable literal name before presenting a target."""
+    if (
+        not isinstance(value, str)
+        or not _SHORT_LITERAL.fullmatch(value)
+        or not value.strip()
+    ):
+        raise Rejected("rule", "short literal names required for confirmation")
+    return value
+
+
 @dataclass(frozen=True, repr=False)
 class Grant:
     token: str
@@ -42,6 +54,7 @@ class Grant:
     grant_id: UUID
     account: UUID
     workspace: UUID
+    workspace_handle: str
     expires: int
 
     def client(self) -> httpx.AsyncClient:
@@ -139,6 +152,7 @@ async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
         grant_id,
         matches[0].account_id,
         workspace_id,
+        confirmation_label(matches[0].workspace_handle),
         verified.expires_at,
     )
 
@@ -146,6 +160,7 @@ async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
 @dataclass(frozen=True, repr=False)
 class Preview:
     deployment_id: UUID
+    deployment_name: str
     flow_id: UUID
     version: UUID | None
     updated: str
@@ -210,9 +225,7 @@ def _check_parameters(
     elif isinstance(value, list):
         for item in value:
             _check_parameters(item, schema.get("items", {}), root, depth + 1)
-    elif isinstance(value, str) and not re.fullmatch(
-        r"[A-Za-z0-9 ._:/+-]{0,160}", value
-    ):
+    elif isinstance(value, str) and not _SHORT_LITERAL.fullmatch(value):
         raise Rejected("rule", "short literal text inputs only")
 
 
@@ -263,6 +276,7 @@ async def preview(
     deployment = response.raise_for_status().json()
     if UUID(deployment["id"]) != deployment_id or deployment.get("disabled"):
         raise Rejected("rule", "an enabled deployment in this workspace")
+    name = confirmation_label(deployment.get("name"))
     updated = deployment["updated"]
     if (
         not re.fullmatch(r"[0-9T:.+Z-]+", updated)
@@ -286,6 +300,7 @@ async def preview(
         _check_parameters(json.loads(data), schema, schema)
     return Preview(
         deployment_id,
+        name,
         UUID(deployment["flow_id"]),
         version,
         updated,

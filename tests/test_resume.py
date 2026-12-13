@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import replace
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -16,7 +17,8 @@ from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
-from mcp.types import ElicitResult
+from mcp.shared.exceptions import McpError
+from mcp.types import ElicitResult, ErrorData
 from prefect.input import RunInput, keyset_from_paused_state
 from prefect.input.run_input import run_input_subclass_from_type
 from prefect.states import Paused
@@ -77,7 +79,12 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(deployment_runs, "get_http_request", lambda: request)
     monkeypatch.setattr(provider, "verify_token", AsyncMock(return_value=token))
-    workspace = cloud_oauth.WorkspaceRef(account_id=ACCOUNT, workspace_id=WORKSPACE)
+    workspace = cloud_oauth.WorkspaceRef(
+        account_id=ACCOUNT,
+        workspace_id=WORKSPACE,
+        workspace_handle="reporting-dev",
+        workspace_name=PRIVATE,
+    )
     grants = AsyncMock(return_value=[workspace])
     monkeypatch.setattr(cloud_oauth, "list_authorized_workspaces", grants)
     report = Mock()
@@ -104,6 +111,7 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
         report=report,
         run={
             "id": str(RUN),
+            "name": "weekly-report-17",
             "state_type": "PAUSED",
             "state_id": state["id"],
             "state": state,
@@ -190,6 +198,9 @@ async def test_person_supplies_and_confirms_only_answer(cloud, caplog, answer, f
     result = await resume_flow_run(cloud.ctx, **ARGS)
     assert cloud.grants.await_count == 2
     assert len(cloud.prompts) == 2
+    for prompt in cloud.prompts:
+        assert f'Workspace "reporting-dev" ({WORKSPACE})' in prompt
+        assert f'Flow run "weekly-report-17" ({RUN})' in prompt
     final = cloud.prompts[-1]
     assert all(
         str(item) in final for item in (ACCOUNT, WORKSPACE, RUN, cloud.run["state_id"])
@@ -268,18 +279,55 @@ async def test_individual_grant_required_before_and_after_confirmation(cloud, mo
         ["", confirm],
         ["yes", confirm],
         [ElicitResult(action="accept", content={}), confirm],
-        [ElicitResult(action="decline")],
         [RuntimeError(PRIVATE)],
-        ["false", ElicitResult(action="cancel")],
         ["true", True],
         ["true", "yes"],
-        ["true", TimeoutError(PRIVATE)],
     ],
 )
 async def test_no_default_answer_or_confirmation(cloud, answers):
     cloud.answers = list(answers)
     await rejected(cloud)
     assert not cloud.posts
+
+
+@pytest.mark.parametrize("prompt", ["input", "confirmation"])
+@pytest.mark.parametrize(
+    "answer, outcome",
+    [
+        (ElicitResult(action="decline"), "declined"),
+        (ElicitResult(action="cancel"), "cancelled"),
+        (TimeoutError(PRIVATE), "timed out"),
+        (
+            McpError(ErrorData(code=httpx.codes.REQUEST_TIMEOUT, message=PRIVATE)),
+            "timed out",
+        ),
+    ],
+)
+async def test_client_cancellation_never_dispatches_or_reports_rejection(
+    cloud, prompt, answer, outcome
+):
+    cloud.answers = [answer] if prompt == "input" else ["false", answer]
+    error = await rejected(cloud)
+    assert "MCP client" in error and outcome in error
+    assert not cloud.answers and not cloud.posts
+    cloud.report.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [None, False, "", " ", "x" * 161, f"{PRIVATE}\nConfirm", 'untrusted"', "\u202e"],
+)
+async def test_unsafe_run_name_never_reaches_either_prompt(cloud, name):
+    cloud.run["name"] = name
+    await rejected(cloud)
+    assert not cloud.prompts and not cloud.posts
+
+
+async def test_no_workspace_name_fallback_when_handle_is_missing(cloud):
+    workspace = cloud.grants.return_value[0]
+    cloud.grants.return_value = [replace(workspace, workspace_handle=None)]
+    await rejected(cloud)
+    assert not cloud.requests and not cloud.prompts and not cloud.posts
 
 
 async def test_replayed_confirmation_cannot_resume(cloud):
@@ -290,10 +338,14 @@ async def test_replayed_confirmation_cannot_resume(cloud):
     assert len(cloud.posts) == 1
 
 
-@pytest.mark.parametrize("mode", ["state", "schema", "key", "expired", "session"])
+@pytest.mark.parametrize(
+    "mode", ["name", "state", "schema", "key", "expired", "session"]
+)
 async def test_pause_changed_while_awaiting_confirmation(cloud, mode):
     def change(message):
-        if mode == "state":
+        if mode == "name":
+            cloud.run["name"] = "renamed-run"
+        elif mode == "state":
             cloud.run["state"]["id"] = cloud.run["state_id"] = str(uuid4())
         elif mode == "schema":
             cloud.raw += b" "
@@ -384,6 +436,7 @@ async def test_no_retry_or_unguarded_fallback(cloud, status):
     else:
         cloud.status = status
     error = await rejected(cloud)
+    cloud.report.assert_called_once()
     assert len(cloud.posts) == 1 and "expected_pause" in cloud.posts[0]
     if status in (500, None):
         assert "Do not retry" in error
