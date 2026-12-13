@@ -1,3 +1,4 @@
+from collections.abc import Generator
 from uuid import uuid4
 
 import pytest
@@ -5,6 +6,10 @@ from prefect import flow
 from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.actions import WorkPoolCreate
 from prefect.states import Completed, Failed, Scheduled
+from pydantic_ai.mcp import MCPServer
+
+from evals._server import serve_prefect
+from evals._tools.spy import ToolCallSpy
 
 # Retry tests on Anthropic API rate limiting or overload errors
 pytestmark = pytest.mark.flaky(
@@ -12,6 +17,12 @@ pytestmark = pytest.mark.flaky(
     reruns_delay=2,
     only_rerun=["ModelHTTPError", "RateLimitError"],
 )
+
+
+@pytest.fixture
+def prefect_mcp_server(tool_call_spy: ToolCallSpy) -> Generator[MCPServer, None, None]:
+    """Broad late-run queries must see only this scenario and its own noise."""
+    yield from serve_prefect(tool_call_spy)
 
 
 @pytest.fixture(autouse=True)
