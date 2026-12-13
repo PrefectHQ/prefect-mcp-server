@@ -31,6 +31,7 @@ from prefect_mcp_server.types import (
     BlocksResult,
     DashboardResult,
     DeploymentsResult,
+    DeploymentVersionsResult,
     EventsResult,
     FlowRunsResult,
     FlowsResult,
@@ -449,6 +450,32 @@ async def read_events(
     )
 
 
+async def get_deployment_versions(
+    deployment_id: UUID,
+    workspace_id: WorkspaceId | None = None,
+    from_version_id: UUID | None = None,
+    to_version_id: UUID | None = None,
+    page: Annotated[int, Field(ge=1)] = 1,
+    limit: Annotated[int, Field(ge=1, le=100)] = 20,
+) -> DeploymentVersionsResult:
+    """List Prefect Cloud deployment versions newest first or compare two IDs.
+
+    Each entry shows when it was created and which configuration fields changed
+    from its predecessor. A null changed_fields means there is no earlier version.
+    Pass next_page as page with the same limit to continue. Provide both
+    from_version_id and to_version_id to compare them directly. Configuration
+    values are omitted.
+    """
+    return await _prefect_client.get_deployment_versions(
+        deployment_id=deployment_id,
+        from_version_id=from_version_id,
+        to_version_id=to_version_id,
+        page=page,
+        limit=limit,
+        workspace_id=workspace_id,
+    )
+
+
 async def get_blocks(
     workspace_id: WorkspaceId | None = None,
     block_document_id: UUID | None = None,
@@ -650,6 +677,7 @@ ADDITIONAL_READ_TOOLS = (
     get_blocks,
     get_variables,
 )
+ADDITIONAL_CLOUD_READ_TOOLS = (get_deployment_versions,)
 CLOUD_OAUTH_TOOLS = (list_authorized_workspaces,)
 EXECUTION_PLAN_TOOLS = execution_plans.EXECUTION_PLAN_TOOLS
 
@@ -727,6 +755,10 @@ def build_prefect_mcp_server(
         if include_cloud_tools is not None
         else determine_server_type() == ServerType.CLOUD or cloud_oauth.settings.enabled
     )
+    if settings.experimental.additional_tools_enabled and should_include_cloud_tools:
+        for tool in ADDITIONAL_CLOUD_READ_TOOLS:
+            server.tool(annotations=tool_annotations(tool, read_only=True))(tool)
+
     # Browser-issued Cloud OAuth grants are restricted to workspace-scoped API
     # paths. Account-level tools remain available to direct Cloud connections,
     # but must not be advertised by the hosted OAuth server.

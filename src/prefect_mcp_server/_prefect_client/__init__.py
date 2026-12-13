@@ -8,6 +8,9 @@ from prefect_mcp_server._prefect_client.concurrency_limits import (
     get_global_concurrency_limits,
 )
 from prefect_mcp_server._prefect_client.dashboard import fetch_dashboard
+from prefect_mcp_server._prefect_client.deployment_versions import (
+    get_deployment_versions,
+)
 from prefect_mcp_server._prefect_client.deployments import get_deployments
 from prefect_mcp_server._prefect_client.events import fetch_events
 from prefect_mcp_server._prefect_client.execution_plans import call_execution_plan_api
@@ -30,6 +33,7 @@ __all__ = [
     "get_artifacts",
     "get_automations",
     "get_blocks",
+    "get_deployment_versions",
     "get_deployments",
     "get_flow_run",
     "get_flow_run_logs",
