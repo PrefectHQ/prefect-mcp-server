@@ -1,6 +1,8 @@
 """Keep MCP timing and outcome diagnostics without recording user data."""
 
+import logging
 from asyncio import CancelledError
+from contextvars import ContextVar
 
 import mcp.types as mt
 from fastmcp.exceptions import NotFoundError, ToolError, ValidationError
@@ -10,6 +12,27 @@ from logfire.types import ExceptionCallbackHelper
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import Span, StatusCode, get_current_span
 from pydantic import ValidationError as PydanticValidationError
+
+# The FastMCP logger is process-wide, but calls belong to individual tasks.
+# None means the record came from outside this server's tool middleware.
+_current_tool: ContextVar[str | None] = ContextVar("prefect_mcp_tool", default=None)
+
+
+def _scrub_tool_errors(record: logging.LogRecord) -> bool:
+    name = _current_tool.get()
+    if name is None or not isinstance(record.msg, str):
+        return True
+    # The validation warning includes Pydantic's raw input. Unexpected
+    # exceptions attach their arguments as part of the full traceback.
+    if record.msg.startswith("Invalid arguments for tool "):
+        record.msg = "Invalid arguments for tool %r"
+    elif record.msg.startswith("Error calling tool "):
+        record.msg = "Error calling tool %r"
+    else:
+        return True
+    record.args = (name,)
+    record.exc_info = record.exc_text = record.stack_info = None
+    return True
 
 
 def _is_mcp_span(span: Span) -> bool:
@@ -47,27 +70,33 @@ class ToolTelemetryMiddleware(Middleware):
 
     def __init__(self, names: frozenset[str]):
         self.names = names
+        logging.getLogger("fastmcp.server.server").addFilter(_scrub_tool_errors)
 
     async def on_call_tool(
         self,
         context: MiddlewareContext[mt.CallToolRequestParams],
         call_next: CallNext[mt.CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        span = get_current_span()
-        if not span.is_recording() or not _is_mcp_span(span):
-            return await call_next(context)
-
-        # Unknown names are arbitrary client input.
+        # Unknown names are arbitrary client input. Log protection must
+        # also cover requests without a sampled trace.
         name = context.message.name
-        if name in self.names:
-            span.set_attribute("gen_ai.tool.name", name)
-
+        known = name in self.names
+        span = get_current_span()
+        tracing = span.is_recording() and _is_mcp_span(span)
+        token = _current_tool.set(name if known else "<unknown>")
         try:
+            if tracing and known:
+                span.set_attribute("gen_ai.tool.name", name)
             result = await call_next(context)
         except (Exception, CancelledError) as exc:
-            _record_error(span, exc)
+            if tracing:
+                _record_error(span, exc)
             raise
+        finally:
+            _current_tool.reset(token)
 
+        if not tracing:
+            return result
         if getattr(result, "is_error", False):
             span.set_attribute("error.type", "tool_error")
             span.set_status(StatusCode.ERROR)
