@@ -302,6 +302,16 @@ async with client:
 
 </details>
 
+### MCP tracing
+
+In Logfire, use the `MCP server handle request: tools/call` span to see the
+known tool name (`gen_ai.tool.name`), timing, status and error category
+(`error.type`). The server redacts request and response payloads and omits SDK
+exception details. It suppresses the `fastmcp` instrumentation scope throughout
+the process because the extra client, server and delegation spans can copy
+raw values into error descriptions. FastMCP's ordinary validation warnings
+can still include invalid inputs. Treat those logs as sensitive.
+
 ## Other MCP Clients
 
 <details>

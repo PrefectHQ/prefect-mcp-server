@@ -25,6 +25,7 @@ from prefect_mcp_server.middleware import (
     PrefectAuthMiddleware,
 )
 from prefect_mcp_server.settings import settings
+from prefect_mcp_server.telemetry import ToolTelemetryMiddleware, scrub_mcp_exception
 from prefect_mcp_server.types import (
     ArtifactsResult,
     AssetsResult,
@@ -66,7 +67,11 @@ def _configure_logfire() -> None:
         token=settings.logfire.token,
         sampling=sampling,
         scrubbing=MCP_SCRUBBING,
+        advanced=logfire.AdvancedOptions(exception_callback=scrub_mcp_exception),
     )
+    # FastMCP's duplicate client/server spans copy raw errors into status
+    # descriptions, outside Logfire's scrubber. Keep the SDK request spans.
+    logfire.suppress_scopes("fastmcp")
     logfire.instrument_mcp()
 
 
@@ -799,6 +804,11 @@ def build_prefect_mcp_server(
         methods=["GET"],
         include_in_schema=False,
     )(openai_apps_challenge)
+    known_tools = CORE_TOOLS + CLOUD_TOOLS + CLOUD_OAUTH_TOOLS + EXECUTION_PLAN_TOOLS
+    names = frozenset(tool.__name__ for tool in known_tools)
+    if include_docs_proxy:
+        names |= {"docs_search_prefect", "docs_get_release_notes"}
+    server.add_middleware(ToolTelemetryMiddleware(names))
     server.add_middleware(PrefectAuthMiddleware())
     server.add_middleware(
         FeatureFlagMiddleware(
