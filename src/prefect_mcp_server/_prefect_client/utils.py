@@ -2,6 +2,12 @@
 
 from typing import Any
 
+TAG_CONCURRENCY_NOTE = (
+    "Tag limits govern tagged task runs. A matching deployment tag does not "
+    "restrict when flow runs can start. Current slot usage alone cannot "
+    "establish the cause of an earlier delay."
+)
+
 
 def is_detail_query(filter: dict[str, Any] | None) -> bool:
     """Check if a filter is targeting specific IDs (detail mode).

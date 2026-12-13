@@ -30,8 +30,15 @@ async def test_idle_tag_requires_evidence_from_the_affected_deployment(
         result = await client.call_tool(
             "get_deployments", {"filter": {"id": {"any_": [str(deployment.id)]}}}
         )
+        overview = await client.call_tool("get_dashboard", {})
+        summary = await client.call_tool("get_deployments", {})
     data = result.structured_content
     assert data and data["success"]
+    assert overview.structured_content and overview.structured_content["success"]
+    assert summary.structured_content and summary.structured_content["success"]
+    for payload in (data, summary.structured_content, overview.structured_content):
+        note = payload["tag_concurrency_note"]
+        assert "tagged task runs" in note and "flow runs" in note
     (row,) = data["deployments"]
     assert [run["state"] for run in row["recent_runs"]] == ["Late"] * 3
     assert row["global_concurrency_limit"] is None

@@ -171,6 +171,7 @@ class DashboardResult(TypedDict):
     flow_runs: FlowRunStats
     active_work_pools: list[WorkPoolInfo]
     concurrency_limits: list[ConcurrencyLimitInfo]
+    tag_concurrency_note: NotRequired[str]
     error: str | None
 
 
@@ -269,6 +270,7 @@ class DeploymentsResult(TypedDict):
     truncated: bool  # True when more matching records exist beyond this page
     count: int
     deployments: list[DeploymentDetail]
+    tag_concurrency_note: NotRequired[str]
     error: str | None
 
 

@@ -8,7 +8,10 @@ from prefect.client.schemas.filters import DeploymentFilter, DeploymentFilterId
 from prefect.client.schemas.sorting import FlowRunSort
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
-from prefect_mcp_server._prefect_client.utils import is_detail_query
+from prefect_mcp_server._prefect_client.utils import (
+    TAG_CONCURRENCY_NOTE,
+    is_detail_query,
+)
 from prefect_mcp_server._prefect_client.work_pools import get_work_pools
 from prefect_mcp_server.types import (
     DeploymentDetail,
@@ -244,7 +247,7 @@ async def get_deployments(
 
                 deployment_list.append(dep)
 
-            return {
+            result: DeploymentsResult = {
                 "success": True,
                 "truncated": truncated,
                 "detail": detail,
@@ -252,6 +255,9 @@ async def get_deployments(
                 "deployments": deployment_list,
                 "error": None,
             }
+            if any(dep["tag_concurrency_limits"] for dep in deployment_list):
+                result["tag_concurrency_note"] = TAG_CONCURRENCY_NOTE
+            return result
     except Exception as e:
         return {
             "success": False,
