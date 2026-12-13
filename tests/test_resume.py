@@ -13,7 +13,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastmcp import Context
+from fastmcp import Client, Context, FastMCP
+from fastmcp.client.elicitation import ElicitResult as ClientElicitResult
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -33,6 +34,7 @@ PRIVATE = "synthetic-private"
 BASE = f"https://api.prefect.cloud/api/accounts/{ACCOUNT}/workspaces/{WORKSPACE}"
 PATH = f"{BASE}/flow_runs/{RUN}"
 ARGS = {"workspace_id": WORKSPACE, "flow_run_id": RUN}
+WIRE_ARGS = {key: str(value) for key, value in ARGS.items()}
 
 
 class Approval(RunInput):
@@ -174,6 +176,76 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
     return fake
+
+
+@pytest.fixture
+def resume_server(cloud) -> FastMCP:
+    # Reuse only the fake Cloud boundary. FastMCP supplies the context and session.
+    server = FastMCP(auth=cloud.ctx.fastmcp.auth)
+    server.tool(resume_flow_run)
+    return server
+
+
+@pytest.mark.parametrize(
+    "decision,error",
+    [("accept", None), ("cancel", "cancelled"), ("decline", "declined")],
+)
+async def test_false_input_requires_separate_client_confirmation(
+    cloud, resume_server, decision, error
+):
+    forms = []
+
+    async def answer(message, _response_type, params, _context):
+        assert not cloud.posts
+        forms.append(params)
+        if len(forms) == 1:
+            return "false"
+        if decision == "accept":
+            return confirm(message)
+        return ClientElicitResult(action=decision)
+
+    async with Client(resume_server, elicitation_handler=answer) as client:
+        result = await client.session.call_tool("resume_flow_run", WIRE_ARGS)
+
+    question, review = forms
+    for form in forms:
+        schema = form.requestedSchema
+        assert schema["required"] == ["value"]
+        field = schema["properties"]["value"]
+        assert field["type"] == "string" and "default" not in field
+    assert "required field approved" in question.message
+    assert '"approved": false' in review.message
+    assert "false still resumes" in review.message
+    assert PRIVATE not in str(forms) + str(result)
+    cloud.report.assert_not_called()
+    if error:
+        assert result.isError and error in str(result.content)
+        assert not cloud.posts
+    else:
+        assert not result.isError and result.structuredContent
+        assert result.structuredContent["object_id"] == str(RUN)
+        assert result.structuredContent["state"]["type"] == "RUNNING"
+        (post,) = cloud.posts
+        assert post["run_input"]["approved"] is False
+
+
+async def test_client_without_elicitation_cannot_resume(cloud, resume_server):
+    async with Client(resume_server) as client:
+        result = await client.session.call_tool("resume_flow_run", WIRE_ARGS)
+    assert result.isError and PRIVATE not in str(result)
+    assert not cloud.posts
+
+
+async def test_resume_rejects_answer_and_confirmation_arguments(cloud, resume_server):
+    async with Client(resume_server) as client:
+        (tool,) = await client.list_tools()
+        assert set(tool.inputSchema["properties"]) == set(ARGS)
+        result = await client.session.call_tool(
+            tool.name, {**WIRE_ARGS, "run_input": {"approved": True}, "confirmed": True}
+        )
+    assert result.isError
+    assert not cloud.requests
+    cloud.grants.assert_not_awaited()
 
 
 async def rejected(cloud):
