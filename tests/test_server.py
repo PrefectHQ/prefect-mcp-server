@@ -84,33 +84,49 @@ async def test_server_has_expected_capabilities(prefect_mcp_server: FastMCP) -> 
         assert len(tools) >= 10
 
 
+@pytest.mark.parametrize("oauth", [False, True])
 async def test_all_prefect_tools_declare_submission_annotations(
     monkeypatch: pytest.MonkeyPatch,
+    oauth: bool,
 ) -> None:
     monkeypatch.setattr(settings.experimental, "execution_plans_enabled", True)
     server = build_prefect_mcp_server(
         include_docs_proxy=False,
         include_cloud_tools=True,
-        include_cloud_oauth_tools=True,
+        include_cloud_oauth_tools=oauth,
     )
 
     async with Client(server) as client:
         tools = await client.list_tools()
 
+    # Every writer must have an explicit set of expected side effects.
+    writes = {
+        "execution_plans_publish": {
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        }
+    }
+    assert writes.keys() <= {tool.name for tool in tools}
     for tool in tools:
         assert tool.annotations is not None
         assert tool.annotations.title
-        assert tool.annotations.openWorldHint is False
-        assert tool.annotations.destructiveHint is (
-            tool.name == "execution_plans_publish"
-        )
-        assert tool.annotations.readOnlyHint is (tool.name != "execution_plans_publish")
+        assert tool.annotations.readOnlyHint is (tool.name not in writes)
+        if tool.name in writes:
+            assert (
+                tool.annotations.model_dump(include=set(writes[tool.name]))
+                == writes[tool.name]
+            )
+        else:
+            assert tool.annotations.openWorldHint is False
+            assert tool.annotations.destructiveHint is False
+            assert tool.annotations.idempotentHint is None
 
 
 async def test_tool_descriptions_do_not_route_between_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings.experimental, "execution_plans_enabled", False)
+    monkeypatch.setattr(settings.experimental, "execution_plans_enabled", True)
     server = build_prefect_mcp_server(
         include_docs_proxy=False,
         include_cloud_tools=True,
