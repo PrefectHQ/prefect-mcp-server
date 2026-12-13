@@ -55,9 +55,13 @@ async def test_never_requests_secrets_and_masks_nested_values(
         block_schema_id=schema.id,
         block_type_id=block_type_id,
         block_schema=schema,
+        block_document_references={
+            "inner": {"block_document": {"id": str(uuid4())}},
+        },
         data={
             "credentials": {"password": "value"},
             "tokens": {"x": "value"},
+            "inner": {"value": {"token": "private-child-value"}},
             "port": 42,
         },
     )
@@ -83,5 +87,7 @@ async def test_never_requests_secrets_and_masks_nested_values(
     assert result["blocks"][0]["data"] == {
         "credentials": "********",
         "tokens": "********",
+        "inner": "********",
         "port": 42,
     }
+    assert "private-child-value" not in str(result)

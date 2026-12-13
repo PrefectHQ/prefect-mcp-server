@@ -49,6 +49,8 @@ async def get_blocks(
             # Prefect can leave part of a masked value visible. Hide the whole
             # property for nested paths and wildcard secrets as well.
             hidden = {path.split(".", 1)[0] for path in fields.get("secret_fields", [])}
+            # An inline child can contain secrets absent from the parent schema.
+            hidden.update(doc.block_document_references)
             info["data"] = {
                 key: "********" if "*" in hidden or key in hidden else value
                 for key, value in doc.data.items()
