@@ -117,6 +117,9 @@ async def test_all_prefect_tools_declare_submission_annotations(
                 tool.annotations.model_dump(include=set(writes[tool.name]))
                 == writes[tool.name]
             )
+            for other in tools:
+                if other.name != tool.name:
+                    assert other.name not in (tool.description or "")
         else:
             assert tool.annotations.openWorldHint is False
             assert tool.annotations.destructiveHint is False
@@ -126,7 +129,7 @@ async def test_all_prefect_tools_declare_submission_annotations(
 async def test_tool_descriptions_do_not_route_between_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings.experimental, "execution_plans_enabled", True)
+    monkeypatch.setattr(settings.experimental, "execution_plans_enabled", False)
     server = build_prefect_mcp_server(
         include_docs_proxy=False,
         include_cloud_tools=True,
