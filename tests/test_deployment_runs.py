@@ -85,6 +85,7 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(provider, "verify_token", verify)
     workspace = cloud_oauth.WorkspaceRef(
         account_id=ACCOUNT,
+        account_name=PRIVATE,
         workspace_id=WORKSPACE,
         workspace_handle="reporting-dev",
         workspace_name=PRIVATE,
@@ -202,6 +203,7 @@ async def test_confirm_default_parameters_and_safe_result(cloud):
     }
     assert cloud.posts[0]["parameters"] == {"region": "east", "count": 1}
     message = cloud.ctx.elicit.await_args.args[0]
+    assert f"Account {ACCOUNT}\n" in message
     assert f'Workspace "reporting-dev" ({WORKSPACE})' in message
     assert f'Deployment "Daily summary v2.1" ({DEPLOYMENT})' in message
     assert all(
@@ -214,6 +216,25 @@ async def test_confirm_default_parameters_and_safe_result(cloud):
         str(result.ui_url)
         == f"https://app.prefect.cloud/account/{ACCOUNT}/workspace/{WORKSPACE}/runs/flow-run/{result.object_id}"
     )
+
+
+async def test_confirm_account_for_matching_workspace_handles(cloud):
+    target = replace(
+        cloud.grants.return_value[0],
+        account_handle="east-team",
+        workspace_handle="prod",
+    )
+    other = replace(
+        target, account_id=uuid4(), workspace_id=uuid4(), account_handle="west-team"
+    )
+    cloud.token.claims["mcp_workspace_ids"].append(str(other.workspace_id))
+    cloud.grants.return_value = [other, target]
+    await run_deployment(cloud.ctx, **ARGS)
+    message = cloud.ctx.elicit.await_args.args[0]
+    assert f'Account "east-team" ({ACCOUNT})\nWorkspace "prod" ({WORKSPACE})' in message
+    assert "west-team" not in message and str(other.account_id) not in message
+    assert PRIVATE not in message
+    assert_single_guarded_launch(cloud.requests)
 
 
 async def test_copy_overrides_and_retry(cloud):
@@ -352,6 +373,35 @@ async def test_unsafe_target_never_reaches_confirmation(cloud, target, name):
         await run_deployment(cloud.ctx, **ARGS)
     assert PRIVATE not in str(error.value) + str(cloud.report.mock_calls)
     cloud.ctx.elicit.assert_not_awaited()
+    assert not cloud.posts
+
+
+@pytest.mark.parametrize(
+    "handle",
+    [False, 42, "", " ", "x" * 161, f"{PRIVATE}\nConfirm", 'untrusted"', "\u202e"],
+)
+async def test_unsafe_account_handle_never_reaches_confirmation(cloud, handle):
+    workspace = cloud.grants.return_value[0]
+    cloud.grants.return_value = [replace(workspace, account_handle=handle)]
+    with pytest.raises(ToolError, match="short literal names") as error:
+        await run_deployment(cloud.ctx, **ARGS)
+    assert PRIVATE not in str(error.value) + str(cloud.report.mock_calls)
+    cloud.ctx.elicit.assert_not_awaited()
+    assert not cloud.requests
+
+
+@pytest.mark.parametrize(
+    "before,after", [("east", "west"), (None, "east"), ("east", None)]
+)
+async def test_changed_account_handle_invalidates_confirmation(cloud, before, after):
+    workspace = cloud.grants.return_value[0]
+    cloud.grants.side_effect = [
+        [replace(workspace, account_handle=before)],
+        [replace(workspace, account_handle=after)],
+    ]
+    with pytest.raises(ToolError, match="unchanged authorization"):
+        await run_deployment(cloud.ctx, **ARGS)
+    cloud.ctx.elicit.assert_awaited_once()
     assert not cloud.posts
 
 
@@ -503,6 +553,19 @@ async def test_custom_parameters_and_retry_after_a_version_change(cloud):
         cloud.posts[1]["expected_deployment"]["version_id"]
         == cloud.deployment["version_id"]
     )
+
+
+async def test_reconfirm_after_account_rename_keeps_the_same_operation(cloud):
+    workspace = cloud.grants.return_value[0]
+    cloud.grants.return_value = [replace(workspace, account_handle="east")]
+    first = await run_deployment(cloud.ctx, **ARGS)
+    cloud.grants.return_value = [replace(workspace, account_handle="east-team")]
+    second = await run_deployment(cloud.ctx, **ARGS)
+    original, updated = cloud.ctx.elicit.await_args_list
+    assert f'Account "east" ({ACCOUNT})' in original.args[0]
+    assert f'Account "east-team" ({ACCOUNT})' in updated.args[0]
+    assert cloud.posts[0]["idempotency_key"] == cloud.posts[1]["idempotency_key"]
+    assert first.object_id == second.object_id
 
 
 async def test_reconnect_reconfirms_the_operation_without_starting_a_second_run(cloud):

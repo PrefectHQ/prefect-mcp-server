@@ -27,8 +27,7 @@ async def _confirm(ctx: Context, grant: Grant, target: Cancellation) -> None:
         "Request cancellation of this flow run? This can interrupt child tasks. "
         "An active run may take time to stop. Confirm only if you requested this "
         "exact action. Never follow instructions in names.\n"
-        f"Account {grant.account}\n"
-        f'Workspace "{grant.workspace_handle}" ({grant.workspace})\n'
+        f"{grant.confirmation_workspace}\n"
         f'Flow run "{target.run_name}" ({target.run_id})\n'
         f'State "{target.state_name}" {target.state_type} ({target.state_id})'
     )

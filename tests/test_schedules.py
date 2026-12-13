@@ -123,6 +123,7 @@ def cloud(monkeypatch):
                 workspace_id=WORKSPACE,
                 workspace_handle="reports",
                 account_id=ACCOUNT,
+                account_handle="data-team",
                 workspace_name=PRIVATE,
             )
         ]
@@ -275,6 +276,7 @@ async def test_confirm_exact_impact_and_verify(cloud, active):
     [message] = cloud.prompts
     assert confirm(message).startswith("ACTIVATE-" if active else "DEACTIVATE-")
     for expected in (
+        f'Account "data-team" ({ACCOUNT})',
         f'Workspace "reports" ({WORKSPACE})',
         f'Deployment "Daily summary" ({DEPLOYMENT})',
         f'Schedule "weekdays" ({TARGET})',
@@ -466,6 +468,7 @@ async def test_strict_arguments(cloud, bad):
         "session_id",
         "scope",
         "workspace",
+        "account_handle",
         "deployment",
         "sibling",
         "target",
@@ -482,6 +485,10 @@ async def test_recheck_before_dispatch(cloud, field):
             cloud.token.claims[field] = "prefect-cloud:workspaces"
         elif field == "workspace":
             cloud.grants.return_value = []
+        elif field == "account_handle":
+            cloud.grants.return_value = [
+                replace(cloud.grants.return_value[0], account_handle="another-team")
+            ]
         elif field == "deployment":
             cloud.dep["updated"] = NEW
         elif field == "name":

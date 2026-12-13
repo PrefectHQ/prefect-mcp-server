@@ -85,7 +85,10 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(deployment_runs, "get_http_request", lambda: request)
     monkeypatch.setattr(provider, "verify_token", AsyncMock(return_value=token))
     workspace = cloud_oauth.WorkspaceRef(
-        account_id=ACCOUNT, workspace_id=WORKSPACE, workspace_handle="analytics-dev"
+        account_id=ACCOUNT,
+        account_handle="data-team",
+        workspace_id=WORKSPACE,
+        workspace_handle="analytics-dev",
     )
     grants = AsyncMock(return_value=[workspace])
     monkeypatch.setattr(cloud_oauth, "list_authorized_workspaces", grants)
@@ -184,6 +187,7 @@ async def test_one_confirmed_transition(cloud, initial, immediate):
     assert cloud.grants.await_count == 2
     assert len(cloud.prompts) == 1
     message = cloud.prompts[0]
+    assert f'Account "data-team" ({ACCOUNT})' in message
     assert f'Workspace "analytics-dev" ({WORKSPACE})' in message
     assert f'Flow run "weekly-report-17" ({RUN})' in message
     assert all(

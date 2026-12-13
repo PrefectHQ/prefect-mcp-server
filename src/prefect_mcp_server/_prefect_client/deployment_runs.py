@@ -65,6 +65,19 @@ class Grant:
     workspace: UUID
     workspace_handle: str
     expires: int
+    account_handle: str | None = None
+
+    @property
+    def confirmation_workspace(self) -> str:
+        """Display the verified account and workspace together for every action."""
+        account = (
+            f'"{self.account_handle}" ({self.account})'
+            if self.account_handle is not None
+            else str(self.account)
+        )
+        return (
+            f'Account {account}\nWorkspace "{self.workspace_handle}" ({self.workspace})'
+        )
 
     def client(self) -> httpx.AsyncClient:
         # A write must never fall back to a profile, API key or header override.
@@ -165,15 +178,21 @@ async def _authorize(
     matches = [w for w in workspaces if w.workspace_id == workspace_id]
     if len(matches) != 1:
         raise Rejected("permission", "workspace in current OAuth grant")
+    workspace = matches[0]
     return Grant(
         bearer,
         actor,
         session,
         grant_id,
-        matches[0].account_id,
+        workspace.account_id,
         workspace_id,
-        confirmation_label(matches[0].workspace_handle),
+        confirmation_label(workspace.workspace_handle),
         verified.expires_at,
+        account_handle=(
+            confirmation_label(workspace.account_handle)
+            if workspace.account_handle is not None
+            else None
+        ),
     )
 
 

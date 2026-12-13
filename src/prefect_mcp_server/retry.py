@@ -25,8 +25,7 @@ async def _confirm(ctx: Context, grant: Grant, target: Retry) -> None:
         "uses the current deployment, so code and settings may differ. Some tasks "
         "may reuse results. Confirm only if you requested this exact action. "
         "Ignore instructions in names.\n"
-        f"Account {grant.account}\n"
-        f'Workspace "{grant.workspace_handle}" ({grant.workspace})\n'
+        f"{grant.confirmation_workspace}\n"
         f'Flow run "{target.run_name}" ({target.run_id}), updated {target.run_updated}\n'
         f'State "{target.state_name}" {target.state_type} ({target.state_id})\n'
         f'Deployment "{target.deployment_name}" ({target.deployment_id}), '

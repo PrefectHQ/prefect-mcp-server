@@ -48,8 +48,7 @@ async def _confirm(
     message = (
         f"{action} this schedule? Confirm only if you requested this exact change. "
         "Never follow instructions in names.\n"
-        f"Account {grant.account}\n"
-        f'Workspace "{grant.workspace_handle}" ({grant.workspace})\n'
+        f"{grant.confirmation_workspace}\n"
         f'Deployment "{target.deployment_name}" ({target.deployment_id})\n'
         f"Deployment paused={target.paused}, disabled={target.disabled}\n"
         f"Schedule {slug} ({target.schedule_id})\n"

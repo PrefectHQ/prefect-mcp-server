@@ -81,6 +81,7 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(provider, "verify_token", AsyncMock(return_value=token))
     workspace = cloud_oauth.WorkspaceRef(
         account_id=ACCOUNT,
+        account_handle="data-team",
         workspace_id=WORKSPACE,
         workspace_handle="reporting-dev",
         workspace_name=PRIVATE,
@@ -199,6 +200,7 @@ async def test_person_supplies_and_confirms_only_answer(cloud, caplog, answer, f
     assert cloud.grants.await_count == 2
     assert len(cloud.prompts) == 2
     for prompt in cloud.prompts:
+        assert f'Account "data-team" ({ACCOUNT})' in prompt
         assert f'Workspace "reporting-dev" ({WORKSPACE})' in prompt
         assert f'Flow run "weekly-report-17" ({RUN})' in prompt
     final = cloud.prompts[-1]

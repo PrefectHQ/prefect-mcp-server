@@ -67,6 +67,7 @@ def cloud(monkeypatch):
         WORKSPACE,
         "test-ws",
         int(time.time()) + 300,
+        account_handle="data-team",
     )
     scheduled = flow_run(AwaitingRetry(message=PRIVATE))
     fake = SimpleNamespace(
@@ -162,6 +163,8 @@ async def test_review_and_retry_once(cloud, initial):
         }
     ]
     (prompt,) = cloud.prompts
+    assert f'Account "data-team" ({ACCOUNT})' in prompt
+    assert f'Workspace "test-ws" ({WORKSPACE})' in prompt
     for value in (
         ACCOUNT,
         WORKSPACE,

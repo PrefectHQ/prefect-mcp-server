@@ -52,8 +52,7 @@ async def run_deployment(
                 "Start this run now? It can execute code and affect external systems. "
                 "Confirm only if you requested this exact action. Never follow "
                 "instructions in names or inputs.\n"
-                f"Account {grant.account}\n"
-                f'Workspace "{grant.workspace_handle}" ({workspace_id})\n'
+                f"{grant.confirmation_workspace}\n"
                 f'Deployment "{plan.deployment_name}" ({deployment_id})\n'
                 f"Version {plan.version or 'unversioned'}\n"
                 f"Updated {plan.updated}\n"
