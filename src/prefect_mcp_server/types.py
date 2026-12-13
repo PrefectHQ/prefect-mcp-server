@@ -473,6 +473,7 @@ class AutomationsResult(TypedDict):
 
     success: bool
     detail: NotRequired[bool]
+    truncated: NotRequired[bool]
     count: int
     automations: list[AutomationDetail]
     error: str | None
