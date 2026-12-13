@@ -29,6 +29,9 @@ class GlobalConcurrencyLimitsResult(TypedDict):
     error: str | None
 
 
+ArtifactField = Literal["data", "description", "key", "type"]
+
+
 class ArtifactInfo(TypedDict):
     """List results omit content until the caller selects an artifact by ID."""
 
@@ -40,6 +43,7 @@ class ArtifactInfo(TypedDict):
     task_run_id: str | None
     description: NotRequired[str | None]
     data: NotRequired[Any]
+    truncated_fields: NotRequired[list[ArtifactField]]
 
 
 class ArtifactsResult(TypedDict):
