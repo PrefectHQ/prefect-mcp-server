@@ -23,6 +23,24 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.trace import INVALID_SPAN, StatusCode
 
 
+@pytest.mark.parametrize("oauth", [False, True])
+async def test_locally_registered_tools_have_bounded_metric_names(oauth: bool):
+    from prefect_mcp_server.server import build_prefect_mcp_server
+    from prefect_mcp_server.telemetry import ToolTelemetryMiddleware
+
+    server = build_prefect_mcp_server(
+        include_docs_proxy=False,
+        include_cloud_tools=True,
+        include_cloud_oauth_tools=oauth,
+    )
+    (telemetry,) = (
+        m for m in server.middleware if isinstance(m, ToolTelemetryMiddleware)
+    )
+    registered = {tool.name for tool in await server.local_provider.list_tools()}
+    assert registered
+    assert not registered - telemetry.names
+
+
 @pytest.mark.parametrize("rate", ["0", "1"])
 def test_mcp_telemetry(tmp_path: Path, capfd: pytest.CaptureFixture[str], rate: str):
     # Both the MCP SDK hooks and OpenTelemetry provider are process-wide.
