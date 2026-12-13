@@ -90,6 +90,10 @@ async def get_assets(
                 return response.json()
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
+                    if path == "/assets/flow-runs":
+                        raise ToolError(
+                            "Paged asset history is unavailable on this server."
+                        ) from None
                     if path == "/assets/key" and "Asset not found" in exc.response.text:
                         raise ToolError("Asset not found.") from None
                     raise ToolError("Assets are not available on this plan.") from None
@@ -118,32 +122,17 @@ async def get_assets(
             "until": until.isoformat(),
         }
 
-        async def runs(path: str, *, producers: bool) -> list[str]:
-            events = await read(path, **window)
-            # Several tasks in one flow can reference the same asset. Retain
-            # the first occurrence in the server's newest-first ordering.
-            return list(
-                dict.fromkeys(
-                    run
-                    for event in events
-                    if (not producers or event["status"] == "succeeded")
-                    and (run := _local_run(event, workspace))
-                )
-            )
-
-        producers = await runs("/assets/materializations", producers=True)
-        consumers = await runs("/assets/references", producers=False)
-        end = offset + limit
+        page = {**window, "limit": limit, "offset": offset}
+        producers = await read("/assets/flow-runs", relation="producer", **page)
+        downstream = await read("/assets/flow-runs", relation="downstream", **page)
         return {
             "assets": [_summary(item, workspace)],
             "next_page_token": None,
             "runs": {
                 "since": window["since"],
                 "until": window["until"],
-                "producer_flow_run_ids": producers[offset:end],
-                "downstream_flow_run_ids": consumers[offset:end],
-                "next_offset": end
-                if max(len(producers), len(consumers)) > end
-                else None,
+                "producer_flow_run_ids": producers["flow_run_ids"],
+                "downstream_flow_run_ids": downstream["flow_run_ids"],
+                "next_offset": producers["next_offset"] or downstream["next_offset"],
             },
         }

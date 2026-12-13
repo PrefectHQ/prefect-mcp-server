@@ -223,29 +223,35 @@ async def test_asset_catalog_uses_workspace_relative_cursor_only(sdk, mcp):
     ]
 
 
-async def test_asset_history_is_local_deduplicated_and_paginated(sdk, mcp):
-    producer, older, downstream, direct, remote = (str(uuid4()) for _ in range(5))
+@pytest.mark.parametrize("more", ["producer", "downstream"])
+async def test_asset_history_pages_both_relations_in_cloud(sdk, mcp, more):
+    producer, downstream, direct, older = (str(uuid4()) for _ in range(4))
     asset = response({"key": KEY, "latest_reference": {"flow_run_id": direct}})
-    outputs = response(
-        [
-            {"status": "failed", "flow_run_id": remote},
-            {"status": "succeeded", "flow_run_id": None},
+    sdk.request.side_effect = [
+        asset,
+        response(
             {
-                "status": "succeeded",
-                "flow_run_id": producer,
-                "metadata": {"token": "private"},
-            },
-            {"status": "succeeded", "flow_run_id": producer},
-            {"status": "succeeded", "flow_run_id": older},
-        ]
-    )
-    inputs = response(
-        [
-            {"flow_run_id": remote, "originating_workspace_id": str(uuid4())},
-            {"flow_run_id": downstream, "originating_workspace_id": str(WORKSPACE)},
-        ]
-    )
-    sdk.request.side_effect = [asset, outputs, inputs] * 2
+                "flow_run_ids": [producer],
+                "next_offset": 1 if more == "producer" else None,
+            }
+        ),
+        response(
+            {
+                "flow_run_ids": [downstream],
+                "next_offset": 1 if more == "downstream" else None,
+            }
+        ),
+        asset,
+        response(
+            {"flow_run_ids": [older] if more == "producer" else [], "next_offset": None}
+        ),
+        response(
+            {
+                "flow_run_ids": [older] if more == "downstream" else [],
+                "next_offset": None,
+            }
+        ),
+    ]
     args = ASSET_ARGS | {"asset_key": KEY, "limit": 1, "until": "2026-01-08T00:00:00Z"}
     first = await mcp.call_tool("get_assets", args)
     assert (
@@ -256,18 +262,45 @@ async def test_asset_history_is_local_deduplicated_and_paginated(sdk, mcp):
     assert runs["downstream_flow_run_ids"] == [downstream]
     assert runs["next_offset"] == 1
     assert runs["since"] == "2026-01-01T00:00:00+00:00"
-    assert "private" not in str(first) and remote not in str(first)
-    window = {"key": KEY, "since": runs["since"], "until": runs["until"]}
-    assert sdk.request.await_args_list == [
-        call("GET", "/assets/key", params={"key": KEY}),
-        call("GET", "/assets/materializations", params=window),
-        call("GET", "/assets/references", params=window),
+    window = {"since": runs["since"], "until": runs["until"]}
+    second = await mcp.call_tool(
+        "get_assets", args | window | {"offset": runs["next_offset"]}
+    )
+    last = second.structured_content["runs"]
+    assert last[f"{more}_flow_run_ids"] == [older]
+    assert last["next_offset"] is None
+    expected = []
+    for offset in (0, 1):
+        expected.append(call("GET", "/assets/key", params={"key": KEY}))
+        for relation in ("producer", "downstream"):
+            expected.append(
+                call(
+                    "GET",
+                    "/assets/flow-runs",
+                    params={
+                        **window,
+                        "key": KEY,
+                        "relation": relation,
+                        "limit": 1,
+                        "offset": offset,
+                    },
+                )
+            )
+    assert sdk.request.await_args_list == expected
+
+
+async def test_older_cloud_does_not_fall_back_to_unbounded_history(sdk, mcp):
+    sdk.request.side_effect = [
+        response({"key": KEY}),
+        response({"detail": "Not Found"}, 404),
     ]
-    second = await mcp.call_tool("get_assets", args | {"offset": 1})
-    runs = second.structured_content["runs"]
-    assert runs["producer_flow_run_ids"] == [older]
-    assert runs["downstream_flow_run_ids"] == []
-    assert runs["next_offset"] is None
+    result = await mcp.call_tool(
+        "get_assets", ASSET_ARGS | {"asset_key": KEY}, raise_on_error=False
+    )
+    assert result.is_error and "Paged asset history is unavailable" in str(
+        result.content
+    )
+    assert sdk.request.await_count == 2
 
 
 @pytest.mark.parametrize(
