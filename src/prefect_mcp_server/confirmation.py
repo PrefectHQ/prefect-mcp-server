@@ -20,10 +20,13 @@ async def ask_client(ctx: Context, message: str) -> str:
     except (asyncio.TimeoutError, TimeoutError):
         outcome = "timed out"
     except McpError as exc:
-        # The SDK wraps its own session read deadline in a protocol error.
-        if exc.error.code != HTTPStatus.REQUEST_TIMEOUT:
-            raise
-        outcome = "timed out"
+        # The session can time out or refuse the form (for example when the
+        # client has no elicitation handler). Neither is a Prefect rejection.
+        outcome = (
+            "timed out"
+            if exc.error.code == HTTPStatus.REQUEST_TIMEOUT
+            else "was unavailable"
+        )
     else:
         if isinstance(result, AcceptedElicitation) and isinstance(result.data, str):
             return result.data
@@ -34,7 +37,7 @@ async def ask_client(ctx: Context, message: str) -> str:
         else:
             outcome = "requires typed input"
 
-    # Raise outside the handler so a timeout cannot attach private details.
+    # Raise outside the handler to avoid attaching private protocol details.
     raise ClientConfirmationError(
         f"MCP client confirmation {outcome}. No write was submitted."
     )

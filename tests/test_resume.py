@@ -19,7 +19,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.shared.exceptions import McpError
-from mcp.types import ElicitResult, ErrorData
+from mcp.types import INVALID_REQUEST, METHOD_NOT_FOUND, ElicitResult, ErrorData
 from prefect.input import RunInput, keyset_from_paused_state
 from prefect.input.run_input import run_input_subclass_from_type
 from prefect.states import Paused
@@ -234,6 +234,9 @@ async def test_client_without_elicitation_cannot_resume(cloud, resume_server):
         result = await client.session.call_tool("resume_flow_run", WIRE_ARGS)
     assert result.isError and PRIVATE not in str(result)
     assert not cloud.posts
+    cloud.report.assert_not_called()
+    assert "MCP client confirmation" in str(result.content)
+    assert "No write was submitted" in str(result.content)
 
 
 async def test_resume_rejects_answer_and_confirmation_arguments(cloud, resume_server):
@@ -371,13 +374,15 @@ async def test_no_default_answer_or_confirmation(cloud, answers):
         (ElicitResult(action="decline"), "declined"),
         (ElicitResult(action="cancel"), "cancelled"),
         (TimeoutError(PRIVATE), "timed out"),
+        (McpError(ErrorData(code=INVALID_REQUEST, message=PRIVATE)), "unavailable"),
+        (McpError(ErrorData(code=METHOD_NOT_FOUND, message=PRIVATE)), "unavailable"),
         (
             McpError(ErrorData(code=httpx.codes.REQUEST_TIMEOUT, message=PRIVATE)),
             "timed out",
         ),
     ],
 )
-async def test_client_cancellation_never_dispatches_or_reports_rejection(
+async def test_unconfirmed_response_never_dispatches_or_reports_rejection(
     cloud, prompt, answer, outcome
 ):
     cloud.answers = [answer] if prompt == "input" else ["false", answer]
