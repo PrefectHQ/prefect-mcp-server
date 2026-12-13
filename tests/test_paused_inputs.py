@@ -155,6 +155,33 @@ async def test_never_bypasses_workspace_consent(mcp, monkeypatch: pytest.MonkeyP
     make_client.assert_not_called()
 
 
+async def test_workspace_selection_hint_omits_authorized_choices(
+    mcp, monkeypatch: pytest.MonkeyPatch, caplog
+):
+    monkeypatch.setattr(cloud_oauth.settings, "enabled", True)
+    monkeypatch.setattr(cloud_oauth, "current_oauth_access_token", lambda: "test")
+    choices = [
+        cloud_oauth.WorkspaceRef(
+            account_id=uuid4(), workspace_id=uuid4(), workspace_name=PRIVATE
+        )
+        for _ in range(2)
+    ]
+    workspaces = AsyncMock(return_value=choices)
+    monkeypatch.setattr(cloud_oauth, "list_authorized_workspaces", workspaces)
+    make_client = Mock()
+    monkeypatch.setattr(client, "PrefectClient", make_client)
+
+    result = await mcp.call_tool(TOOL, {"flow_run_id": str(RUN)}, raise_on_error=False)
+    assert result.is_error and "workspace_id if more than one" in str(result.content)
+    workspaces.assert_awaited_once()
+    make_client.assert_not_called()
+    rendered = str(result) + caplog.text
+    assert PRIVATE not in rendered
+    for item in choices:
+        assert str(item.account_id) not in rendered
+        assert str(item.workspace_id) not in rendered
+
+
 async def test_running_flow_has_no_pause_to_inspect(mcp, sdk):
     sdk.read_flow_run.return_value.state = Running()
     result = await mcp.call_tool(TOOL, ARGS, raise_on_error=False)

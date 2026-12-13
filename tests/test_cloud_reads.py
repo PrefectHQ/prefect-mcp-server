@@ -1,6 +1,7 @@
 """Exercise Cloud reads against synthetic workspace responses."""
 
 from contextlib import asynccontextmanager
+from math import ceil
 from unittest.mock import AsyncMock, call
 from uuid import uuid4
 
@@ -90,6 +91,41 @@ async def test_version_history_compares_across_pages(sdk, mcp):
         call("POST", f"{PATH}/paginate", json={"page": page, "limit": 1})
         for page in (1, 2, 2)
     ]
+
+
+@pytest.mark.parametrize(
+    "page,limit,total",
+    [(1, 2, 5), (3, 7, 25), (2, 100, 203), (2, 3, 6), (2, 3, 4), (1, 3, 0)],
+)
+async def test_history_fetches_only_one_predecessor(sdk, mcp, page, limit, total):
+    history = [version(1) for _ in range(total)]
+
+    def paginate(method, path, *, json):
+        size = json["limit"]
+        start = (json["page"] - 1) * size
+        return response(
+            {"results": history[start : start + size], "pages": ceil(total / size)}
+        )
+
+    sdk.request.side_effect = paginate
+    params = {"page": page, "limit": limit}
+    result = await mcp.call_tool("get_deployment_versions", ARGS | params)
+    data = result.structured_content
+    end = page * limit
+    indices = range(end - limit, min(end, total))
+    assert [v["version_id"] for v in data["versions"]] == [
+        history[i]["id"] for i in indices
+    ]
+    assert [v["compared_to_id"] for v in data["versions"]] == [
+        history[i + 1]["id"] if i + 1 < total else None for i in indices
+    ]
+    assert data["next_page"] == (page + 1 if end < total else None)
+    requests = [call("POST", f"{PATH}/paginate", json=params)]
+    if end < total:
+        requests.append(
+            call("POST", f"{PATH}/paginate", json={"page": end + 1, "limit": 1})
+        )
+    assert sdk.request.await_args_list == requests
 
 
 async def test_compare_omits_values_and_unknown_fields(sdk, mcp):

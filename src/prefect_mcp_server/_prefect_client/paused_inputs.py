@@ -155,5 +155,8 @@ async def get_paused_flow_run_input_schema(
         # Request URLs include the pause key. Malformed schema and client
         # exceptions can also carry private content.
         if not workspace_selected:
-            raise ToolError("Could not select an authorized workspace.") from None
+            raise ToolError(
+                "Could not select an authorized workspace. Check your access "
+                "and specify workspace_id if more than one workspace is authorized."
+            ) from None
         raise ToolError(_UNAVAILABLE) from None

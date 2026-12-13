@@ -92,21 +92,23 @@ async def get_deployment_versions(
                     "next_page": None,
                 }
 
-            async def read_page(number: int) -> dict[str, Any]:
+            async def read_page(number: int, size: int) -> dict[str, Any]:
                 response = await client.request(
                     "POST",
                     cast(Any, f"{path}/paginate"),
-                    json={"page": number, "limit": limit},
+                    json={"page": number, "limit": size},
                 )
                 response.raise_for_status()
                 return response.json()
 
-            history = await read_page(page)
+            history = await read_page(page, limit)
             versions = history["results"]
             next_page = page + 1 if page < history["pages"] else None
-            # Carry the next page's first version across the boundary so the
-            # oldest item on this page also has its immediate predecessor.
-            older = (await read_page(next_page))["results"] if next_page else []
+            # Changing the limit changes page numbers. Keep the next page's
+            # offset and fetch only its first version for the comparison.
+            older = []
+            if versions and next_page is not None:
+                older = (await read_page(page * limit + 1, size=1))["results"]
             previous = versions[1:] + (older[:1] or [None])
             return {
                 "versions": [_change(v, p) for v, p in zip(versions, previous)],
