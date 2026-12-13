@@ -160,6 +160,20 @@ class EventsResult(TypedDict):
     total: int  # Total number of events available
 
 
+class PausedInputField(TypedDict):
+    path: str
+    required: bool
+    types: list[str]
+    item_types: list[str]
+    details_omitted: bool
+
+
+class PausedInputSchema(TypedDict):
+    input_requested: bool
+    fields: list[PausedInputField]
+    fields_omitted: bool
+
+
 class FlowRunInfo(TypedDict):
     """Information about a flow run."""
 

@@ -22,6 +22,9 @@ from prefect_mcp_server._prefect_client.flow_runs import (
 )
 from prefect_mcp_server._prefect_client.flows import get_flows
 from prefect_mcp_server._prefect_client.identity import get_identity
+from prefect_mcp_server._prefect_client.paused_inputs import (
+    get_paused_flow_run_input_schema,
+)
 from prefect_mcp_server._prefect_client.rate_limits import get_rate_limits
 from prefect_mcp_server._prefect_client.task_runs import get_task_run, get_task_runs
 from prefect_mcp_server._prefect_client.variables import get_variables
@@ -43,6 +46,7 @@ __all__ = [
     "get_flows",
     "get_global_concurrency_limits",
     "get_identity",
+    "get_paused_flow_run_input_schema",
     "get_prefect_client",
     "get_rate_limits",
     "get_task_run",
