@@ -164,8 +164,10 @@ async def resume(
         not isinstance(value, bool) for value in inputs.values()
     ):
         raise Rejected("rule", _UNSUPPORTED)
+    # Older servers can ignore extra fields on the ordinary resume endpoint.
+    # Only a route that requires the precondition may receive a response.
     response = await client.post(
-        f"flow_runs/{pause.run_id}/resume",
+        f"flow_runs/{pause.run_id}/resume_if_unchanged",
         json={
             "run_input": inputs,
             "expected_pause": {
@@ -176,6 +178,8 @@ async def resume(
     )
     if response.status_code == 403:
         raise Rejected("permission", "run_flows")
+    if response.status_code in {404, 405}:
+        raise Rejected("rule", "support for resuming this exact pause")
     if response.status_code in {400, 409, 422}:
         raise Rejected("rule", "a matching pause and valid input")
     result = response.raise_for_status().json()
@@ -190,10 +194,20 @@ async def resume(
     ):
         raise ValueError("Unverified resume")
     state_id = _verify_state(result["state"], pause)
-    # Verify the persisted transition by ID. The flow may already have moved
-    # on to another state by the time we receive the response.
-    persisted = await client.get(f"flow_run_states/{state_id}")
-    if _verify_state(persisted.raise_for_status().json(), pause) != state_id:
+    # The live state can be visible before history catches up. A fast flow
+    # can also advance again before we read it. In either case require the
+    # exact accepted state ID and never replay the POST.
+    current = (await client.get(f"flow_runs/{pause.run_id}")).raise_for_status().json()
+    if current["id"] != str(pause.run_id):
+        raise ValueError("Unexpected flow run")
+    if current["state_id"] == str(state_id):
+        if current["state_type"] != result["state"]["type"]:
+            raise ValueError("Inconsistent flow run state")
+        saved = current["state"]
+    else:
+        history = await client.get(f"flow_run_states/{state_id}")
+        saved = history.raise_for_status().json()
+    if _verify_state(saved, pause) != state_id:
         raise ValueError("Unverified saved state")
     return WriteResult(
         object_id=pause.run_id,

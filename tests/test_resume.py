@@ -118,6 +118,7 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
             "state": resumed,
         },
         persisted=resumed,
+        current=None,
         schema_status=200,
         status=201,
         requests=[],
@@ -147,12 +148,14 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
         assert req.headers["Authorization"] == f"Bearer {PRIVATE}"
         if req.method == "GET":
             if str(req.url) == PATH:
+                if fake.posts and fake.current is not None:
+                    return httpx.Response(200, json=fake.current)
                 return httpx.Response(200, json=fake.run)
             if str(req.url) == f"{PATH}/input/paused-{PRIVATE}-schema":
                 return httpx.Response(fake.schema_status, content=fake.raw)
             assert str(req.url) == f"{BASE}/flow_run_states/{RESUMED}"
             return httpx.Response(200, json=fake.persisted)
-        assert req.method == "POST" and str(req.url) == f"{PATH}/resume"
+        assert req.method == "POST" and str(req.url) == f"{PATH}/resume_if_unchanged"
         fake.posts.append(json.loads(req.content))
         if not fake.status:
             raise httpx.ReadTimeout(PRIVATE)
@@ -206,7 +209,11 @@ async def test_person_supplies_and_confirms_only_answer(cloud, caplog, answer, f
     assert cloud.requests == [
         ("GET", PATH),
         ("GET", f"{PATH}/input/paused-{PRIVATE}-schema"),
-    ] * 2 + [("POST", f"{PATH}/resume"), ("GET", f"{BASE}/flow_run_states/{RESUMED}")]
+    ] * 2 + [
+        ("POST", f"{PATH}/resume_if_unchanged"),
+        ("GET", PATH),
+        ("GET", f"{BASE}/flow_run_states/{RESUMED}"),
+    ]
     assert result.object_id == RUN
     assert result.state == {"type": "RUNNING", "state_id": str(RESUMED)}
     assert PRIVATE not in str(result) + str(cloud.prompts) + caplog.text
@@ -368,7 +375,7 @@ async def test_schema_error_keeps_private_url_out_of_logs(cloud, caplog, status)
 
 
 @pytest.mark.parametrize(
-    "status", ["WAIT", "ABORT", "REJECT", 403, 409, 422, 500, None]
+    "status", ["WAIT", "ABORT", "REJECT", 403, 404, 405, 409, 422, 500, None]
 )
 async def test_no_retry_or_unguarded_fallback(cloud, status):
     if isinstance(status, str):
@@ -396,5 +403,36 @@ async def test_accept_requires_verified_transition(cloud, mode):
         cloud.result["details"] = {"type": "reject_details"}
     else:
         cloud.persisted = cloud.persisted | {"id": str(uuid4())}
+    assert "Do not retry" in await rejected(cloud)
+    assert len(cloud.posts) == 1
+
+
+async def test_accept_when_history_is_not_visible_yet(cloud):
+    cloud.current = {
+        "id": str(RUN),
+        "state_id": str(RESUMED),
+        "state_type": "RUNNING",
+        "state": cloud.persisted,
+    }
+    result = await resume_flow_run(cloud.ctx, **ARGS)
+    assert result.state == {"type": "RUNNING", "state_id": str(RESUMED)}
+    assert cloud.requests[-1] == ("GET", PATH)
+    assert not any("/flow_run_states/" in url for _, url in cloud.requests)
+    assert len(cloud.posts) == 1
+
+
+@pytest.mark.parametrize("field", ["id", "state_type", "state"])
+async def test_current_state_must_agree_with_accepted_transition(cloud, field):
+    cloud.current = {
+        "id": str(RUN),
+        "state_id": str(RESUMED),
+        "state_type": "RUNNING",
+        "state": cloud.persisted,
+    }
+    cloud.current[field] = {
+        "id": str(uuid4()),
+        "state_type": "PAUSED",
+        "state": cloud.persisted | {"id": str(uuid4())},
+    }[field]
     assert "Do not retry" in await rejected(cloud)
     assert len(cloud.posts) == 1
