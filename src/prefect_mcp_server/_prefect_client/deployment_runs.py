@@ -35,6 +35,15 @@ class Rejected(Exception):
         self.reason = reason
 
 
+def parse_timestamp(value: str) -> datetime:
+    if not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})",
+        value,
+    ):
+        raise ValueError("Expected a timestamp with an offset")
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
 def confirmation_label(value: object) -> str:
     """Require a recognizable literal name before presenting a target."""
     if (

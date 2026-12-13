@@ -20,20 +20,12 @@ from prefect_mcp_server._prefect_client.deployment_runs import (
     Grant,
     Rejected,
     confirmation_label,
+    parse_timestamp,
 )
 from prefect_mcp_server.writes import WriteResult
 
 _PAGE_SIZE = 100
 _MAX_SCHEDULES = 1500
-
-
-def _timestamp(value: str) -> datetime:
-    if not re.fullmatch(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})",
-        value,
-    ):
-        raise ValueError("Expected a timestamp with an offset")
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def _cadence(schedule: dict[str, Any]) -> str:
@@ -50,7 +42,7 @@ def _cadence(schedule: dict[str, Any]) -> str:
         cron = CronSchedule.model_validate(schedule)
         return f"Cron {cron.cron} (day match {'OR' if cron.day_or else 'AND'}), {zone}"
     if "interval" in schedule:
-        _timestamp(schedule["anchor_date"])
+        parse_timestamp(schedule["anchor_date"])
         interval = schedule["interval"]
         if isinstance(interval, str):
             if not re.fullmatch(r"P[0-9YMWDTHS.]{1,60}", interval):
@@ -152,7 +144,7 @@ async def read_schedule(
     _check_scope(dep, grant, deployment_id, parent=True)
     if type(dep["paused"]) is not bool or type(dep["disabled"]) is not bool:
         raise ValueError("Invalid deployment")
-    _timestamp(dep["updated"])
+    parse_timestamp(dep["updated"])
     rows = dep["schedules"]
     if not isinstance(rows, list) or not 1 <= len(rows) <= _MAX_SCHEDULES:
         raise Rejected("rule", "a bounded schedule preview")
@@ -164,7 +156,7 @@ async def read_schedule(
         key = _id(row)
         if key in updates or type(row["active"]) is not bool:
             raise ValueError("Ambiguous schedule")
-        _timestamp(row["updated"])
+        parse_timestamp(row["updated"])
         updates[key] = row["updated"]
         if key == str(schedule_id):
             target = row
@@ -249,7 +241,7 @@ async def read_impact(
         ):
             raise ValueError("Inconsistent scheduled state")
         seen.add(key)
-        scheduled = _timestamp(run["next_scheduled_start_time"])
+        scheduled = parse_timestamp(run["next_scheduled_start_time"])
         if (
             scheduled <= cutoff
             or not run["auto_scheduled"]
@@ -258,7 +250,7 @@ async def read_impact(
         ):
             continue
         earliest = min(earliest, scheduled) if earliest is not None else scheduled
-        _timestamp(run["updated"])
+        parse_timestamp(run["updated"])
         updates[key] = run["updated"]
         creator = run.get("created_by")
         if creator is not None and not isinstance(creator, dict):
@@ -315,7 +307,7 @@ async def set_active(
     if (
         current != replace(target, active=active, updates=current.updates)
         or current.updates.keys() != target.updates.keys()
-        or _timestamp(current.updates[key]) <= _timestamp(target.updates[key])
+        or parse_timestamp(current.updates[key]) <= parse_timestamp(target.updates[key])
     ):
         raise ValueError("Unverified schedule change")
     return current.result(grant, changed=True)

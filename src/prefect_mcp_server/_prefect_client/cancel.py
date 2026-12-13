@@ -2,7 +2,6 @@
 
 import time
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID
 
 import httpx
@@ -12,6 +11,11 @@ from prefect_mcp_server._prefect_client.deployment_runs import (
     Grant,
     Rejected,
     confirmation_label,
+)
+from prefect_mcp_server._prefect_client.transitions import (
+    checked_run,
+    current_state_id,
+    state_id_for_run,
 )
 from prefect_mcp_server.writes import WriteResult
 
@@ -25,61 +29,20 @@ class Cancellation:
     state_name: str
 
 
-def _run(response: httpx.Response, grant: Grant) -> dict[str, Any]:
-    if response.status_code != 200:
-        raise ValueError("Expected a complete flow run response")
-    run = response.json()
-    # The hosted request URL already scopes the read. Reject conflicting IDs
-    # if the response also includes them.
-    for field, expected in (
-        ("account_id", grant.account),
-        ("workspace_id", grant.workspace),
-    ):
-        if field in run and run[field] != str(expected):
-            raise ValueError("Unexpected flow run workspace")
-    return run
-
-
-def _state_id(state: dict[str, Any], run_id: UUID, state_type: str) -> UUID:
-    state_id = UUID(state["id"])
-    details = state["state_details"]
-    if (
-        not state_id.int
-        or state["type"] != state_type
-        or details["flow_run_id"] != str(run_id)
-        or details.get("task_run_id") is not None
-    ):
-        raise ValueError("Unverified flow run state")
-    return state_id
-
-
-def _current_state_id(run: dict[str, Any], run_id: UUID, state_type: str) -> UUID:
-    state_id = _state_id(run["state"], run_id, state_type)
-    state_name = run["state"].get("name")
-    if (
-        run["id"] != str(run_id)
-        or run["state_type"] != state_type
-        or run["state_id"] != str(state_id)
-        or run.get("state_name", state_name) != state_name
-    ):
-        raise ValueError("Inconsistent flow run")
-    return state_id
-
-
 async def read_cancellation(
     client: httpx.AsyncClient, grant: Grant, run_id: UUID
 ) -> Cancellation:
     response = await client.get(f"flow_runs/{run_id}")
     if response.status_code == 403:
         raise Rejected("permission", "see_flows")
-    run = _run(response, grant)
+    run = checked_run(response, grant)
     state_type = run["state_type"]
     if state_type not in {"SCHEDULED", "PENDING", "RUNNING"}:
         raise Rejected("rule", "a scheduled, pending or running flow run")
     return Cancellation(
         run_id=run_id,
         run_name=confirmation_label(run.get("name")),
-        state_id=_current_state_id(run, run_id, state_type),
+        state_id=current_state_id(run, run_id, state_type),
         state_type=state_type,
         state_name=confirmation_label(run["state"].get("name")),
     )
@@ -122,14 +85,14 @@ async def cancel(
         expected_type = "CANCELLED"
     else:
         raise ValueError("Unknown cancellation outcome")
-    state_id = _state_id(state, target.run_id, expected_type)
+    state_id = state_id_for_run(state, target.run_id, expected_type)
     if state_id == target.state_id:
         raise ValueError("Unchanged flow run state")
 
     # A run may move on before this read. Report uncertainty instead of
     # attributing a different transition to this confirmation.
-    current = _run(await client.get(path), grant)
-    if _current_state_id(current, target.run_id, expected_type) != state_id:
+    current = checked_run(await client.get(path), grant)
+    if current_state_id(current, target.run_id, expected_type) != state_id:
         raise ValueError("Unverified cancellation")
     return WriteResult(
         object_id=target.run_id,
