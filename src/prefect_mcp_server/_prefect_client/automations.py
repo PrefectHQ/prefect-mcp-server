@@ -3,9 +3,29 @@
 from typing import Any
 from uuid import UUID
 
+from pydantic import TypeAdapter, ValidationError
+from typing_extensions import TypedDict
+
 from prefect_mcp_server._prefect_client.client import get_prefect_client
 from prefect_mcp_server._prefect_client.utils import is_detail_query
 from prefect_mcp_server.types import AutomationsResult
+
+
+class _AnyOf(TypedDict):
+    any_: list[str]
+
+
+class _State(TypedDict):
+    eq_: bool
+
+
+class _AutomationFilter(TypedDict, total=False):
+    id: _AnyOf
+    name: _AnyOf
+    enabled: _State
+
+
+_filters = TypeAdapter(_AutomationFilter)
 
 
 async def get_automations(
@@ -14,45 +34,54 @@ async def get_automations(
     workspace_id: UUID | None = None,
 ) -> AutomationsResult:
     """Get automations with optional filters."""
+    try:
+        selected = _filters.validate_python(filter or {}, strict=True, extra="forbid")
+    except ValidationError:
+        return {
+            "success": False,
+            "count": 0,
+            "automations": [],
+            "error": (
+                "Use id.any_ or name.any_ with a list of strings, "
+                "and enabled.eq_ with a boolean."
+            ),
+        }
+
+    ids = None
+    if "id" in selected:
+        try:
+            ids = list(dict.fromkeys(UUID(value) for value in selected["id"]["any_"]))
+        except ValueError:
+            return {
+                "success": False,
+                "count": 0,
+                "automations": [],
+                "error": "Invalid automation ID. Use UUIDs for id.any_ or use name.any_ for names.",
+            }
     detail = is_detail_query(filter)
+    names = selected["name"]["any_"] if "name" in selected else None
 
     async with get_prefect_client(workspace_id=workspace_id) as client:
         try:
-            # If filter contains an ID, fetch specific automation(s)
-            if filter and "id" in filter and "any_" in filter["id"]:
-                automation_ids = filter["id"]["any_"]
+            # Fetch by the most specific selector, then apply the remaining
+            # filters before the limit. Multiple rules can share a name.
+            if ids is not None:
                 automations = []
-                for automation_id in automation_ids:
-                    try:
-                        automation = await client.read_automation(UUID(automation_id))
-                        if automation:
-                            automations.append(automation)
-                    except (ValueError, TypeError):
-                        # Invalid UUID - return helpful error
-                        return {
-                            "success": False,
-                            "count": 0,
-                            "automations": [],
-                            "error": f"Invalid automation ID '{automation_id}' - IDs must be valid UUIDs. If you have an automation name, use filter={{'name': {{'any_': ['{automation_id}']}}}} instead.",
-                        }
-            # If filter contains a name, use read_automations_by_name
-            elif filter and "name" in filter and "any_" in filter["name"]:
-                names = filter["name"]["any_"]
+                for automation_id in ids:
+                    automation = await client.read_automation(automation_id)
+                    if automation and (names is None or automation.name in names):
+                        automations.append(automation)
+            elif names is not None:
                 automations = []
-                for name in names:
+                for name in dict.fromkeys(names):
                     found = await client.read_automations_by_name(name)
                     automations.extend(found)
             else:
-                # Otherwise get all automations and apply filters client-side
                 automations = await client.read_automations()
 
-                # Apply enabled filter if present
-                if filter and "enabled" in filter:
-                    if "eq_" in filter["enabled"]:
-                        enabled_value = filter["enabled"]["eq_"]
-                        automations = [
-                            a for a in automations if a.enabled == enabled_value
-                        ]
+            if "enabled" in selected:
+                enabled = selected["enabled"]["eq_"]
+                automations = [a for a in automations if a.enabled == enabled]
 
             # Apply limit
             automations = automations[:limit]
