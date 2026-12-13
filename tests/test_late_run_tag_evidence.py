@@ -31,8 +31,18 @@ async def test_idle_tag_requires_evidence_from_the_affected_deployment(
         result = await client.call_tool(
             "get_deployments", {"filter": {"id": {"any_": [str(deployment.id)]}}}
         )
+        pools = await client.call_tool(
+            "get_work_pools",
+            {"filter": {"id": {"any_": [str(scenario.work_pool.id)]}}},
+        )
         overview = await client.call_tool("get_dashboard", {})
         summary = await client.call_tool("get_deployments", {})
+    assert pools.structured_content and pools.structured_content["success"]
+    (pool,) = pools.structured_content["work_pools"]
+    (queue,) = pool["work_queues"]
+    assert queue["name"] == deployment.work_queue_name
+    assert queue["last_polled"] and not queue["is_paused"]
+    assert pool["active_workers"] == 1
     data = result.structured_content
     assert data and data["success"]
     assert overview.structured_content and overview.structured_content["success"]

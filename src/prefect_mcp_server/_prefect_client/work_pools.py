@@ -231,7 +231,8 @@ def _work_pool_diagnostic_hints(
         hints.append(
             "active_workers counts ONLINE workers by heartbeat. It does not measure "
             "queue polling or whether a worker claimed a particular run. "
-            "last_polled is a queue observation, and null means no poll time is available. "
+            "last_polled can update even if a poll returns no runs. This timestamp "
+            "can lag the response, so null does not prove the queue was never polled. "
             "Neither a heartbeat nor a missing start time diagnoses a worker failure. "
             "Check queue history and worker logs before recommending a restart."
         )

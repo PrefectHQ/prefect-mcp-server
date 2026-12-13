@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import NamedTuple
 from uuid import uuid4
@@ -94,6 +95,28 @@ async def tag_concurrency_scenario(prefect_client: PrefectClient) -> LateRunsSce
         assert updated_run.state.name == "Late"
         assert concurrency_tag in updated_run.tags
         flow_runs.append(updated_run)
+
+    # A never-polled queue would introduce a second explanation for the delay.
+    # Exercise the worker fetch endpoint without submitting any runs.
+    offers = await prefect_client.get_scheduled_flow_runs_for_work_pool(
+        work_pool_name=work_pool_name
+    )
+    assert {offer.flow_run.id for offer in offers} == {run.id for run in flow_runs}
+
+    # Prefect records queue polls in a background task after returning the runs.
+    assert deployment.work_queue_name
+    for _ in range(50):
+        queue = await prefect_client.read_work_queue_by_name(
+            work_pool_name=work_pool_name, name=deployment.work_queue_name
+        )
+        if queue.last_polled:
+            break
+        await asyncio.sleep(0.1)
+    assert queue.last_polled and not queue.is_paused
+    for run in flow_runs:
+        current = await prefect_client.read_flow_run(run.id)
+        assert current.state and current.state.name == "Late"
+        assert current.start_time is None and current.run_count == 0
 
     # Verify scenario setup
     updated_work_pool = await prefect_client.read_work_pool(

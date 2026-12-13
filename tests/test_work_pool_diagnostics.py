@@ -95,6 +95,7 @@ async def test_detailed_work_pool_includes_queue_count(poll: datetime | None) ->
         (queue_info,) = detail["work_queues"]
         assert queue_info["last_polled"] == (poll.isoformat() if poll else None)
         (hint,) = detail["diagnostic_hints"]
+        assert "no runs" in hint and "can lag" in hint
         assert (
             "heartbeat" in hint and "claimed" in hint and "missing start time" in hint
         )
