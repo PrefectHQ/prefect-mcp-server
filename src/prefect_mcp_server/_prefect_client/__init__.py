@@ -1,6 +1,7 @@
 """Prefect client module for the MCP server."""
 
 from prefect_mcp_server._prefect_client.artifacts import get_artifacts
+from prefect_mcp_server._prefect_client.assets import get_assets
 from prefect_mcp_server._prefect_client.automations import get_automations
 from prefect_mcp_server._prefect_client.blocks import get_blocks
 from prefect_mcp_server._prefect_client.client import get_prefect_client
@@ -31,6 +32,7 @@ __all__ = [
     "fetch_events",
     "call_execution_plan_api",
     "get_artifacts",
+    "get_assets",
     "get_automations",
     "get_blocks",
     "get_deployment_versions",
