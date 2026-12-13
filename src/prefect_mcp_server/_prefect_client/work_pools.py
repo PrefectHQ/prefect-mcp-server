@@ -29,7 +29,7 @@ async def get_work_pool(
             # Get work queues for this pool
             work_queues = await client.read_work_queues(work_pool_name=work_pool_name)
 
-            # Get worker count (workers polling this pool)
+            # ONLINE records a heartbeat, independent of queue polls.
             workers = await client.read_workers_for_work_pool(
                 work_pool_name=work_pool_name
             )
@@ -44,6 +44,9 @@ async def get_work_pool(
                     "concurrency_limit": queue.concurrency_limit,
                     "priority": queue.priority,
                     "is_paused": queue.is_paused,
+                    "last_polled": queue.last_polled.isoformat()
+                    if queue.last_polled
+                    else None,
                 }
                 queue_list.append(queue_info)
 
@@ -143,6 +146,9 @@ async def get_work_pools(
                             "concurrency_limit": queue.concurrency_limit,
                             "priority": queue.priority,
                             "is_paused": queue.is_paused,
+                            "last_polled": queue.last_polled.isoformat()
+                            if queue.last_polled
+                            else None,
                         }
                         queue_list.append(queue_info)
 
@@ -221,4 +227,12 @@ def _work_pool_diagnostic_hints(
                     "but the work pool has no active workers; check worker health before attributing "
                     "late runs to queue concurrency."
                 )
+    if active_worker_count:
+        hints.append(
+            "active_workers counts ONLINE workers by heartbeat. It does not measure "
+            "queue polling or whether a worker claimed a particular run. "
+            "last_polled is a queue observation, and null means no poll time is available. "
+            "Neither a heartbeat nor a missing start time diagnoses a worker failure. "
+            "Check queue history and worker logs before recommending a restart."
+        )
     return hints

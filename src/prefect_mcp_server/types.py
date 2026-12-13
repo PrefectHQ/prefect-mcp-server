@@ -117,6 +117,7 @@ class WorkQueueInfo(TypedDict):
     concurrency_limit: int | None
     priority: int
     is_paused: bool
+    last_polled: NotRequired[str | None]
 
 
 class WorkPoolDetail(TypedDict):
