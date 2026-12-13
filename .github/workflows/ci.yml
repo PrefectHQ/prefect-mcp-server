@@ -126,31 +126,23 @@ jobs:
       - name: Run evals
         id: run_evals
         run: |
-          # Run pytest and capture exit code
-          # Exit codes: 0=pass, 1=test failures (acceptable), 3+=collection/setup errors (should fail)
-          uv run --frozen pytest -n auto evals --junit-xml=evals-results.xml --tb=short || EXIT_CODE=$?
-
-          # If no exit code set, tests passed
-          if [ -z "$EXIT_CODE" ]; then
-            echo "✅ All evals passed"
-            exit 0
+          # Run once. The next step enforces the required case even on exit 1.
+          status=0
+          uv run --frozen pytest -n auto evals --junit-xml=evals-results.xml --tb=short || status=$?
+          if [ "$status" -eq 1 ]; then
+            echo "::warning::Some evals failed. Checking the required scenario."
+          else
+            exit "$status"
           fi
-
-          # Exit code 1 = tests ran but some failed (acceptable with continue-on-error behavior)
-          if [ "$EXIT_CODE" -eq 1 ]; then
-            echo "⚠️ Some evals failed (exit code 1)"
-            exit 0
-          fi
-
-          # Exit codes 2-5 = collection errors, internal errors, etc (should fail the job)
-          echo "❌ Eval setup/collection failed (exit code $EXIT_CODE)"
-          exit "$EXIT_CODE"
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           LOGFIRE_TOKEN: ${{ secrets.LOGFIRE_TOKEN }}
           ENVIRONMENT: ci
           LOGFIRE_SERVICE_NAME: prefect-mcp-server-evals
           LOGFIRE_SERVICE_VERSION: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Require the global concurrency eval to pass
+        run: python3 evals/check_required.py
 
       - name: Upload eval results
         if: always()
