@@ -307,6 +307,8 @@ async def test_confirm_exact_impact_and_verify(cloud, active):
 @pytest.mark.parametrize(
     "schedule_data,description",
     [
+        ({"cron": "0 5 * * *", "timezone": None}, "Cron 0 5 * * * (day match OR), UTC"),
+        ({"cron": "0 5 * * *"}, "Cron 0 5 * * * (day match OR), UTC"),
         (
             {"interval": 3600, "anchor_date": UPDATED, "timezone": "UTC"},
             f"3600 seconds from {UPDATED}",
@@ -341,8 +343,9 @@ async def test_activation_leaves_parent_suspended(cloud, field):
 
 
 @pytest.mark.parametrize("active", [False, True])
-async def test_already_correct_skips_confirmation_and_cleanup(cloud, active):
-    cloud.dep["schedules"][0]["active"] = active
+@pytest.mark.parametrize("zone", [ZONE, None])
+async def test_already_correct_skips_confirmation_and_cleanup(cloud, active, zone):
+    cloud.dep["schedules"][0].update(active=active, schedule=dict(CRON, timezone=zone))
     result = await set_deployment_schedule_active(
         cloud.ctx, **(ARGS | {"active": active})
     )
@@ -579,6 +582,7 @@ async def test_ambiguous_or_incomplete_preview(cloud, kind):
         ("sibling", {"updated": None}),
         ("schedule", {"schedule": dict(CRON, cron="* * * * *\n" + PRIVATE)}),
         ("schedule", {"schedule": dict(CRON, timezone="Bogus/Zone")}),
+        ("schedule", {"schedule": dict(CRON, timezone="")}),
         ("schedule", {"schedule": dict(CRON, rrule=PRIVATE)}),
         (
             "schedule",

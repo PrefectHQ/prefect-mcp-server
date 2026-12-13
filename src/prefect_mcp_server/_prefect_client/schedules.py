@@ -37,7 +37,10 @@ def _timestamp(value: str) -> datetime:
 
 
 def _cadence(schedule: dict[str, Any]) -> str:
-    zone = ZoneInfo(confirmation_label(schedule["timezone"]))
+    timezone_name = schedule.get("timezone")
+    if "cron" in schedule and timezone_name is None:
+        timezone_name = "UTC"
+    zone = ZoneInfo(confirmation_label(timezone_name))
     if "cron" in schedule:
         if (
             not re.fullmatch(r"[A-Za-z0-9 */?,#@-]{1,120}", schedule["cron"])
