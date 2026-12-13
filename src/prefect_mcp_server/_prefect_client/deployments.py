@@ -296,8 +296,11 @@ def _deployment_diagnostic_hints(deployment: DeploymentDetail) -> list[str]:
         )
         if unstarted:
             hints.append(
-                f"{unstarted} Late run(s) have no start time. They have not reached "
-                "their tagged tasks or any concurrency checks inside the flow. "
-                "Those checks cannot explain the delay in starting these runs."
+                f"The sample includes {unstarted} Late "
+                f"{'run' if unstarted == 1 else 'runs'} with no start time. "
+                "Checks inside the flow, including limits on tagged tasks, "
+                "cannot explain a delay before execution. The missing time "
+                "also cannot tell us whether a worker picked up a run. "
+                "Without independent evidence the cause remains unknown."
             )
     return hints

@@ -5,8 +5,8 @@ from typing import Any
 TAG_CONCURRENCY_NOTE = (
     "Tag limits govern tagged task runs. They cannot queue flow runs for "
     "admission. A run with no start time has not reached its tasks or any "
-    "concurrency checks inside the flow. Check worker polling and capacity "
-    "at the deployment, pool and queue before drawing a conclusion."
+    "concurrency checks inside the flow. Establish the cause of a delay "
+    "from independent evidence such as queue status or run-specific logs."
 )
 
 

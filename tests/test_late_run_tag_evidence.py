@@ -46,6 +46,7 @@ async def test_idle_tag_requires_evidence_from_the_affected_deployment(
     (hint,) = row["diagnostic_hints"]
     assert "3 Late" in hint and "no start time" in hint
     assert "tagged tasks" in hint and "cannot explain" in hint
+    assert "worker" in hint and "unknown" in hint
     # A previously started run could already have reached a task.
     started = {"state": "Late", "start_time": "2026-01-01T00:00:00Z"}
     for other in (started, {"state": "Late"}, {"state": "Pending", "start_time": None}):
