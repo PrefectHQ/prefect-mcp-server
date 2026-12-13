@@ -344,9 +344,10 @@ async def start(
     )
     key = hashlib.sha256(identity.encode()).hexdigest()
     version_id = str(plan.version) if plan.version is not None else None
-    # Send the exact revision accepted by the person. Never retry without it.
+    # Older servers may ignore extra fields on the ordinary launch route.
+    # Only send the confirmed inputs to a route that requires the revision.
     response = await client.post(
-        f"deployments/{plan.deployment_id}/create_flow_run",
+        f"deployments/{plan.deployment_id}/create_flow_run_if_unchanged",
         json={
             "parameters": json.loads(plan.parameters),
             "idempotency_key": key,
@@ -355,11 +356,18 @@ async def start(
     )
     if response.status_code == 403:
         raise Rejected("permission", "run_deployments")
+    if response.status_code in {404, 405}:
+        raise Rejected("rule", "support for running this exact deployment revision")
     if response.status_code in {400, 409, 422}:
         raise Rejected("rule", _validation_reason(response, plan))
-    run = response.raise_for_status().json()
+    # Only a replay (200) or a created run (201) can confirm this operation.
+    if response.status_code not in {200, 201}:
+        raise ValueError("Unknown deployment run outcome")
+    run = response.json()
+    run_id = UUID(run["id"])
     if (
-        run.get("deployment_id") != str(plan.deployment_id)
+        not run_id.int
+        or run.get("deployment_id") != str(plan.deployment_id)
         or run["deployment_version_id"] != version_id
         or run.get("flow_id") != str(plan.flow_id)
         or run.get("idempotency_key") != key
@@ -368,7 +376,6 @@ async def start(
         != plan.parameters
     ):
         raise ValueError("Unconfirmed deployment run")
-    run_id = UUID(run["id"])
     return WriteResult(
         object_id=run_id,
         state={

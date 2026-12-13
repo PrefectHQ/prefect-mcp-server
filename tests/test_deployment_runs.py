@@ -7,7 +7,7 @@ from dataclasses import replace
 from types import MethodType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -33,6 +33,8 @@ ARGS: dict[str, Any] = {
 }
 PRIVATE = "synthetic-private-value"
 BASE = f"https://api.prefect.cloud/api/accounts/{ACCOUNT}/workspaces/{WORKSPACE}"
+DEPLOYMENT_URL = f"{BASE}/deployments/{DEPLOYMENT}"
+LAUNCH_URL = f"{DEPLOYMENT_URL}/create_flow_run_if_unchanged"
 
 
 def confirm(message, response_type):
@@ -129,11 +131,12 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
         posts=[],
         runs={},
         response=None,
+        lose_response=False,
     )
 
     async def handle(self, req):
         fake.requests.append(req)
-        if str(req.url) == f"{BASE}/deployments/{DEPLOYMENT}" and req.method == "GET":
+        if str(req.url) == DEPLOYMENT_URL and req.method == "GET":
             return httpx.Response(200, json=fake.deployment)
         if str(req.url) == f"{BASE}/flow_runs/{SOURCE}" and req.method == "GET":
             return httpx.Response(200, json=fake.source)
@@ -144,18 +147,18 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
         ):
             assert req.method == "GET"
             return httpx.Response(200, json=fake.previous)
-        assert (
-            req.method == "POST"
-            and str(req.url) == f"{BASE}/deployments/{DEPLOYMENT}/create_flow_run"
-        )
+        assert req.method == "POST" and str(req.url) == LAUNCH_URL
         body = json.loads(req.content)
         fake.posts.append(body)
         if fake.response is not None:
             return fake.response
+        key = body["idempotency_key"]
+        created = key not in fake.runs
         data = fake.runs.setdefault(
-            body["idempotency_key"],
+            key,
             {
-                **body,
+                "parameters": body["parameters"],
+                "idempotency_key": key,
                 "id": str(uuid4()),
                 "state_type": "SCHEDULED",
                 "state_message": PRIVATE,
@@ -164,14 +167,25 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
                 "deployment_version_id": fake.deployment["version_id"],
             },
         )
-        return httpx.Response(201, json=data)
+        if fake.lose_response:
+            raise httpx.ReadTimeout(PRIVATE)
+        return httpx.Response(201 if created else 200, json=data)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
     return fake
 
 
+def assert_single_guarded_launch(requests):
+    assert [(req.method, str(req.url)) for req in requests] == [
+        ("GET", DEPLOYMENT_URL),
+        ("GET", DEPLOYMENT_URL),
+        ("POST", LAUNCH_URL),
+    ]
+
+
 async def test_confirm_default_parameters_and_safe_result(cloud):
     result = await run_deployment(cloud.ctx, **ARGS)
+    assert_single_guarded_launch(cloud.requests)
     assert cloud.verify.await_count == cloud.grants.await_count == 2
     assert all(
         req.headers["Authorization"] == f"Bearer {PRIVATE}" for req in cloud.requests
@@ -211,6 +225,11 @@ async def test_copy_overrides_and_retry(cloud):
     second = await run_deployment(cloud.ctx, **args)
     assert first.object_id == second.object_id
     assert len(cloud.runs) == 1 and cloud.posts[0] == cloud.posts[1]
+    assert set(cloud.posts[0]) == {
+        "expected_deployment",
+        "parameters",
+        "idempotency_key",
+    }
     assert cloud.posts[0]["parameters"] == {"region": "east", "count": 3, "year": 2026}
     assert str(SOURCE) in cloud.ctx.elicit.await_args.args[0]
     args["idempotency_key"] = uuid4()
@@ -251,7 +270,9 @@ async def test_copy_requires_same_deployment(cloud):
 
 async def test_unversioned_guard_still_requires_timestamp_and_null_version(cloud):
     cloud.deployment["version_id"] = None
+    cloud.deployment["parameters"] = {}
     await run_deployment(cloud.ctx, **ARGS)
+    assert cloud.posts[0]["parameters"] == {}
     assert cloud.posts[0]["expected_deployment"] == {
         "version_id": None,
         "updated": cloud.deployment["updated"],
@@ -497,6 +518,25 @@ async def test_reconnect_reconfirms_the_operation_without_starting_a_second_run(
     assert len(cloud.runs) == 1
 
 
+async def test_lost_response_requires_new_confirmation_and_reuses_saved_run(cloud):
+    cloud.lose_response = True
+    with pytest.raises(ToolError, match="could not be verified") as error:
+        await run_deployment(cloud.ctx, **ARGS)
+    assert_single_guarded_launch(cloud.requests)
+    assert error.value.__context__ is None
+    assert PRIVATE not in str(error.value) + str(cloud.report.mock_calls)
+    cloud.report.assert_called_once()
+    saved = next(iter(cloud.runs.values()))
+
+    cloud.lose_response = False
+    cloud.token.claims["session_id"] = str(uuid4())
+    cloud.token.claims["mcp_grant_id"] = str(uuid4())
+    replay = await run_deployment(cloud.ctx, **ARGS)
+    assert cloud.ctx.elicit.await_count == len(cloud.posts) == 2
+    assert len(cloud.runs) == 1 and cloud.posts[0] == cloud.posts[1]
+    assert str(replay.object_id) == saved["id"]
+
+
 async def test_reconnect_during_confirmation_still_requires_a_new_confirmation(cloud):
     def reconnect(message, response_type):
         cloud.token.claims["mcp_grant_id"] = str(uuid4())
@@ -604,6 +644,8 @@ async def test_never_prompts_with_sensitive_or_dynamic_parameters(cloud, paramet
     "status,expected",
     [
         (403, "run_deployments"),
+        (404, "support for"),
+        (405, "support for"),
         (409, "validation"),
         (422, "validation"),
         (500, "could not be verified"),
@@ -614,6 +656,69 @@ async def test_server_errors_do_not_relay_private_data(cloud, status, expected, 
     with pytest.raises(ToolError, match=expected) as error:
         await run_deployment(cloud.ctx, **ARGS)
     assert PRIVATE not in str(error.value) + caplog.text + str(cloud.report.mock_calls)
+    assert_single_guarded_launch(cloud.requests)
     assert len(cloud.posts) == 1 and "expected_deployment" in cloud.posts[0]
     assert error.value.__context__ is None
     cloud.report.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [202, 203, 206, 307, 308])
+async def test_unexpected_status_cannot_verify_even_a_matching_run(cloud, status):
+    await run_deployment(cloud.ctx, **ARGS)
+    run = next(iter(cloud.runs.values()))
+    cloud.response = httpx.Response(
+        status, json=run, headers={"Location": f"{DEPLOYMENT_URL}/create_flow_run"}
+    )
+    cloud.requests.clear()
+    with pytest.raises(ToolError, match="could not be verified"):
+        await run_deployment(cloud.ctx, **ARGS)
+    assert_single_guarded_launch(cloud.requests)
+
+
+@pytest.mark.parametrize("status", [200, 201])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "id",
+        "deployment_id",
+        "deployment_version_id",
+        "flow_id",
+        "idempotency_key",
+        "parameters",
+        "state_type",
+    ],
+)
+async def test_incomplete_result_is_never_successful(cloud, field, status):
+    # Null version and empty inputs must still be explicitly present.
+    cloud.deployment["version_id"] = None
+    cloud.deployment["parameters"] = {}
+    await run_deployment(cloud.ctx, **ARGS)
+    run = next(iter(cloud.runs.values())).copy()
+    del run[field]
+    cloud.response = httpx.Response(status, json=run)
+    cloud.requests.clear()
+    with pytest.raises(ToolError, match="could not be verified") as error:
+        await run_deployment(cloud.ctx, **ARGS)
+    assert_single_guarded_launch(cloud.requests)
+    assert error.value.__context__ is None
+    assert PRIVATE not in str(error.value) + str(cloud.report.mock_calls)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("id", str(UUID(int=0))),
+        ("deployment_id", str(uuid4())),
+        ("flow_id", str(uuid4())),
+        ("idempotency_key", PRIVATE),
+        ("state_type", PRIVATE),
+        ("parameters", {"count": 1}),
+    ],
+)
+async def test_invalid_or_mismatched_saved_run_is_unverified(cloud, field, value):
+    await run_deployment(cloud.ctx, **ARGS)
+    next(iter(cloud.runs.values()))[field] = value
+    with pytest.raises(ToolError, match="could not be verified") as error:
+        await run_deployment(cloud.ctx, **ARGS)
+    assert PRIVATE not in str(error.value) + str(cloud.report.mock_calls)
+    assert error.value.__context__ is None
