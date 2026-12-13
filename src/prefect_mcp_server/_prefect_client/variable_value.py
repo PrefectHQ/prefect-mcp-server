@@ -15,6 +15,7 @@ from pydantic import HttpUrl
 from prefect_mcp_server._prefect_client.deployment_runs import (
     Grant,
     Rejected,
+    _comparable_inputs,
     parse_timestamp,
 )
 from prefect_mcp_server.writes import WriteResult
@@ -26,7 +27,10 @@ class Variable:
     name: str
     updated: str
     tags: tuple[str, ...]
-    encoded: str
+    comparable_value: object
+
+    def has_value(self, encoded: str) -> bool:
+        return self.comparable_value == _comparable_inputs(encoded)
 
     def result(self, grant: Grant, *, changed: bool) -> WriteResult:
         return WriteResult(
@@ -46,7 +50,6 @@ def exact_number(raw: str) -> float:
 
 
 def encode(value: Any) -> str:
-    # Compare JSON rather than Python objects. In particular, false != 0.
     return json.dumps(
         value,
         sort_keys=True,
@@ -79,7 +82,7 @@ async def read_variable(client: httpx.AsyncClient, variable_id: UUID) -> Variabl
         row["name"],
         row["updated"],
         tuple(row["tags"]),
-        encode(row["value"]),
+        _comparable_inputs(encode(row["value"])),
     )
 
 
@@ -108,7 +111,7 @@ async def replace_value(
     if (
         current.name != target.name
         or current.tags != target.tags
-        or current.encoded != encoded
+        or not current.has_value(encoded)
         or parse_timestamp(current.updated) <= parse_timestamp(target.updated)
     ):
         raise ValueError("Unverified update")

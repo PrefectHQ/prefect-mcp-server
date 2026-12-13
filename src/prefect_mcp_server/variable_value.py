@@ -97,7 +97,8 @@ async def set_variable_value(
                 "variable values. Dismiss to leave the variable unchanged.",
             )
             encoded = _parse_value(raw)
-            if target.encoded != encoded:
+            changed = not target.has_value(encoded)
+            if changed:
                 # Bind the second prompt to the input without displaying it again.
                 code = hashlib.sha256(
                     secrets.token_bytes(16)
@@ -121,7 +122,7 @@ async def set_variable_value(
                 raise Rejected("rule", "unchanged authorization required")
             if target != await read_variable(client, variable_id):
                 raise Rejected("rule", "fresh variable confirmation required")
-            if target.encoded == encoded:
+            if not changed:
                 return target.result(grant, changed=False)
             dispatched = True
             return await replace_value(client, grant, target, encoded)

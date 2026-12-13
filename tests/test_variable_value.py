@@ -241,3 +241,29 @@ async def test_request_without_configuration_authority_never_reads(cloud):
     result = await submit(cloud)
     assert result.isError and not cloud.prompts and not cloud.posts
     assert "Missing Prefect permission" in str(result)
+
+
+@pytest.mark.parametrize("unchanged", [False, True])
+async def test_normalized_numbers_preserve_boolean_and_integer_identity(
+    cloud, unchanged
+):
+    cloud.input = '{"counts":[1e18, 0.0, true]}'
+    normalized = {"counts": [10**18, 0, True]}
+    if unchanged:
+        cloud.row["value"] = normalized
+    else:
+        cloud.row["value"] = {"counts": [10**18, False, True]}
+        cloud.readback = {"value": normalized}
+    result = await submit(cloud)
+    assert not result.isError and result.structuredContent
+    assert result.structuredContent["state"]["changed"] is not unchanged
+    assert len(cloud.posts) == (0 if unchanged else 1)
+    assert len(cloud.prompts) == (1 if unchanged else 2)
+
+
+async def test_readback_preserves_large_integer_precision(cloud):
+    cloud.input = "1e18"
+    cloud.readback = {"value": 10**18 + 1}
+    result = await submit(cloud)
+    assert result.isError and "Do not retry" in str(result)
+    assert len(cloud.posts) == 1
