@@ -8,7 +8,10 @@ from prefect.client.schemas.filters import DeploymentFilter, DeploymentFilterId
 from prefect.client.schemas.sorting import FlowRunSort
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
-from prefect_mcp_server._prefect_client.utils import is_detail_query
+from prefect_mcp_server._prefect_client.utils import (
+    TAG_CONCURRENCY_NOTE,
+    is_detail_query,
+)
 from prefect_mcp_server._prefect_client.work_pools import get_work_pools
 from prefect_mcp_server.types import (
     DeploymentDetail,
@@ -244,7 +247,7 @@ async def get_deployments(
 
                 deployment_list.append(dep)
 
-            return {
+            result: DeploymentsResult = {
                 "success": True,
                 "truncated": truncated,
                 "detail": detail,
@@ -252,6 +255,9 @@ async def get_deployments(
                 "deployments": deployment_list,
                 "error": None,
             }
+            if any(dep["tag_concurrency_limits"] for dep in deployment_list):
+                result["tag_concurrency_note"] = TAG_CONCURRENCY_NOTE
+            return result
     except Exception as e:
         return {
             "success": False,
@@ -280,5 +286,21 @@ def _deployment_diagnostic_hints(deployment: DeploymentDetail) -> list[str]:
             hints.append(
                 f"Deployment concurrency limit '{concurrency_limit['name']}' is over limit; "
                 "additional runs for this deployment will wait for slots to free."
+            )
+    if deployment["tag_concurrency_limits"]:
+        unstarted = sum(
+            run.get("state") == "Late"
+            and "start_time" in run
+            and run["start_time"] is None
+            for run in recent_runs
+        )
+        if unstarted:
+            hints.append(
+                f"The sample includes {unstarted} Late "
+                f"{'run' if unstarted == 1 else 'runs'} with no start time. "
+                "Checks inside the flow, including limits on tagged tasks, "
+                "cannot explain a delay before execution. The missing time "
+                "also cannot tell us whether a worker picked up a run. "
+                "Without independent evidence the cause remains unknown."
             )
     return hints

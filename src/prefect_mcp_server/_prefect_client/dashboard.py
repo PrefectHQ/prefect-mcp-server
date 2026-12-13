@@ -7,6 +7,7 @@ from uuid import UUID
 from prefect.types import DateTime
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
+from prefect_mcp_server._prefect_client.utils import TAG_CONCURRENCY_NOTE
 from prefect_mcp_server.types import (
     ConcurrencyLimitInfo,
     DashboardResult,
@@ -180,13 +181,16 @@ async def fetch_dashboard(workspace_id: UUID | None = None) -> DashboardResult:
                                 }
                             )
 
-            return {
+            result: DashboardResult = {
                 "success": True,
                 "flow_runs": stats,
                 "active_work_pools": work_pool_list,
                 "concurrency_limits": concurrency_limits,
                 "error": None,
             }
+            if any(limit.name.startswith("tag:") for limit in global_limits):
+                result["tag_concurrency_note"] = TAG_CONCURRENCY_NOTE
+            return result
     except Exception as e:
         return {
             "success": False,

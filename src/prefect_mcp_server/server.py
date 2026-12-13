@@ -145,6 +145,9 @@ async def get_deployments(
     detail including parameters, parameter_openapi_schema, job_variables,
     work_pool details, and recent_runs.
 
+    Matching tag limits report current task slot usage. Deployment concurrency
+    controls flow admission separately.
+
     The response includes truncated=true when more matching records exist.
 
     Filter operators:
@@ -354,8 +357,9 @@ async def get_work_pools(
 
     Returns compact summaries by default (name, type, status, concurrency_limit).
     Filter by specific ID(s) for full detail including work queues, active worker
-    counts, and descriptions. Essential for debugging deployment issues related to
-    flow runs being stuck or not starting.
+    counts, and descriptions. A worker heartbeat, a queue poll and a worker
+    starting a particular run are separate observations. When diagnosing a
+    delay, distinguish verified causes from hypotheses needing logs or history.
 
     Filter operators:
     - any_: Match any value in list

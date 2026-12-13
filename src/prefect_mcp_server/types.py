@@ -117,6 +117,7 @@ class WorkQueueInfo(TypedDict):
     concurrency_limit: int | None
     priority: int
     is_paused: bool
+    last_polled: NotRequired[str | None]
 
 
 class WorkPoolDetail(TypedDict):
@@ -171,6 +172,7 @@ class DashboardResult(TypedDict):
     flow_runs: FlowRunStats
     active_work_pools: list[WorkPoolInfo]
     concurrency_limits: list[ConcurrencyLimitInfo]
+    tag_concurrency_note: NotRequired[str]
     error: str | None
 
 
@@ -237,7 +239,11 @@ class DeploymentDetail(TypedDict):
     tag_concurrency_limits: Annotated[
         list[GlobalConcurrencyLimitInfo],
         Field(
-            description="Tag-based concurrency limits affecting this deployment (based on deployment tags). If any show over_limit=true, runs will be delayed."
+            description=(
+                "Task concurrency limits matching the deployment's tags. "
+                "Here active means at least one slot is occupied and active_slots "
+                "counts occupied slots. Even a full tag does not gate flow starts."
+            )
         ),
     ]
     concurrency_options: Annotated[
@@ -265,6 +271,7 @@ class DeploymentsResult(TypedDict):
     truncated: bool  # True when more matching records exist beyond this page
     count: int
     deployments: list[DeploymentDetail]
+    tag_concurrency_note: NotRequired[str]
     error: str | None
 
 
