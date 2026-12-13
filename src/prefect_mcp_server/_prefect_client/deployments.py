@@ -287,4 +287,17 @@ def _deployment_diagnostic_hints(deployment: DeploymentDetail) -> list[str]:
                 f"Deployment concurrency limit '{concurrency_limit['name']}' is over limit; "
                 "additional runs for this deployment will wait for slots to free."
             )
+    if deployment["tag_concurrency_limits"]:
+        unstarted = sum(
+            run.get("state") == "Late"
+            and "start_time" in run
+            and run["start_time"] is None
+            for run in recent_runs
+        )
+        if unstarted:
+            hints.append(
+                f"{unstarted} Late run(s) have no start time. They have not reached "
+                "their tagged tasks or any concurrency checks inside the flow. "
+                "Those checks cannot explain the delay in starting these runs."
+            )
     return hints

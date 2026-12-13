@@ -3,9 +3,10 @@
 from typing import Any
 
 TAG_CONCURRENCY_NOTE = (
-    "Tag limits govern tagged task runs. A matching deployment tag does not "
-    "restrict when flow runs can start. Current slot usage alone cannot "
-    "establish the cause of an earlier delay."
+    "Tag limits govern tagged task runs. They cannot queue flow runs for "
+    "admission. A run with no start time has not reached its tasks or any "
+    "concurrency checks inside the flow. Check worker polling and capacity "
+    "at the deployment, pool and queue before drawing a conclusion."
 )
 
 

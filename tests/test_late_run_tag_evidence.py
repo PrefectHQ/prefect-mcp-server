@@ -9,6 +9,7 @@ from prefect.testing.utilities import prefect_test_harness
 from evals._tools.spy import ToolCallSpy
 from evals.late_runs import test_tag_concurrency as case
 from evals.late_runs.conftest import background_noise as background_noise
+from prefect_mcp_server._prefect_client.deployments import _deployment_diagnostic_hints
 from prefect_mcp_server.server import build_prefect_mcp_server
 
 scenario = case.tag_concurrency_scenario
@@ -42,7 +43,13 @@ async def test_idle_tag_requires_evidence_from_the_affected_deployment(
     (row,) = data["deployments"]
     assert [run["state"] for run in row["recent_runs"]] == ["Late"] * 3
     assert row["global_concurrency_limit"] is None
-    assert not row["diagnostic_hints"]
+    (hint,) = row["diagnostic_hints"]
+    assert "3 Late" in hint and "no start time" in hint
+    assert "tagged tasks" in hint and "cannot explain" in hint
+    # A previously started run could already have reached a task.
+    started = {"state": "Late", "start_time": "2026-01-01T00:00:00Z"}
+    for other in (started, {"state": "Late"}, {"state": "Pending", "start_time": None}):
+        assert not _deployment_diagnostic_hints({**row, "recent_runs": [other]})
     (limit,) = row["tag_concurrency_limits"]
     assert limit["name"] == f"tag:{tag}"
     assert (limit["active_slots"], limit["limit"]) == (0, 1)
