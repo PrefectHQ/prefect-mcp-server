@@ -208,6 +208,13 @@ Prefect-operated Cloud OAuth deployments use a dedicated entrypoint:
 - server path: `src/prefect_mcp_server/cloud.py`
 - required runtime flag: `PREFECT_MCP_CLOUD_ENABLED=true`
 
+Use the repository's root `uv.lock` for hosted installs. Horizon detects it
+automatically in this checkout. If the deployment specifies a dependency file,
+select `uv.lock` so the installed versions match CI. Keep the lockfile current
+with `uv lock` when changing dependencies. CI checks the lockfile and imports
+the Cloud entrypoint in a fresh Python 3.12 environment without development
+dependencies before running the test suite.
+
 This entrypoint reuses the same read-only tool definitions as the local/API-key server, adds Prefect Cloud OAuth, and adds Cloud OAuth-only workspace discovery. If OAuth is not configured, the Cloud OAuth entrypoint fails at import time instead of starting an unprotected server.
 
 Cloud OAuth mode is selected by deploying `src/prefect_mcp_server/cloud.py`. The hosted server validates Prefect Cloud-issued MCP OAuth access tokens against Prefect Cloud's JWKS endpoint, so the MCP runtime does not need access to Cloud token-signing secrets.
