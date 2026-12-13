@@ -40,7 +40,7 @@ REASONING_AGENT_MODEL=anthropic:claude-opus-5 just evals
 ```
 
 Provider defaults:
-- **anthropic** (default): simple=claude-haiku-4-5, reasoning=claude-sonnet-5-5
+- **anthropic** (default): simple=claude-haiku-4-5, reasoning=claude-sonnet-4-6
 - **openai**: simple=gpt-4o, reasoning=gpt-4.1
 
 ## current evals
