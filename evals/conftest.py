@@ -10,7 +10,7 @@ Environment Variables:
         - Default for openai: "openai:gpt-4o"
 
     REASONING_AGENT_MODEL: Override default reasoning agent model
-        - Default for anthropic: "anthropic:claude-sonnet-4-5"
+        - Default for anthropic: "anthropic:claude-sonnet-5-5"
         - Default for openai: "openai:gpt-4.1"
 
     EVALUATOR_MODEL: Override default evaluator model (default: "anthropic:claude-opus-5")
@@ -55,7 +55,7 @@ PROVIDER_CONFIGS: dict[str, ProviderConfig] = {
     "anthropic": ProviderConfig(
         api_key_env="ANTHROPIC_API_KEY",
         simple_model="anthropic:claude-haiku-4-5",
-        reasoning_model="anthropic:claude-sonnet-4-5",
+        reasoning_model="anthropic:claude-sonnet-5-5",
     ),
     "openai": ProviderConfig(
         api_key_env="OPENAI_API_KEY",
@@ -125,7 +125,7 @@ def reasoning_model() -> str:
     """Model for tasks requiring complex reasoning and conceptual relationship navigation.
 
     Provider-specific defaults:
-    - anthropic: claude-sonnet-4-20250514
+    - anthropic: claude-sonnet-5-5
     - openai: gpt-4.1
 
     Override with REASONING_AGENT_MODEL environment variable.
@@ -191,7 +191,7 @@ def reasoning_agent(prefect_mcp_server: MCPServer, reasoning_model: str) -> Agen
     - Analyzing multiple factors to identify root causes
     - Making conceptual leaps about infrastructure bottlenecks
 
-    This agent uses a more capable model (default: claude-sonnet-4) that can
+    This agent uses a more capable model (default: claude-sonnet-5-5) that can
     handle complex reasoning and multi-step diagnostic processes.
     """
     return Agent(
