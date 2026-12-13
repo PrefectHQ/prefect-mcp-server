@@ -484,6 +484,30 @@ async def test_custom_parameters_and_retry_after_a_version_change(cloud):
     )
 
 
+async def test_reconnect_reconfirms_the_operation_without_starting_a_second_run(cloud):
+    first = await run_deployment(cloud.ctx, **ARGS)
+    cloud.token.claims["session_id"] = str(uuid4())
+    cloud.token.claims["mcp_grant_id"] = str(uuid4())
+
+    retried = await run_deployment(cloud.ctx, **ARGS)
+    assert cloud.verify.await_count == cloud.grants.await_count == 4
+    assert cloud.ctx.elicit.await_count == 2
+    assert cloud.posts[0]["idempotency_key"] == cloud.posts[1]["idempotency_key"]
+    assert retried.object_id == first.object_id
+    assert len(cloud.runs) == 1
+
+
+async def test_reconnect_during_confirmation_still_requires_a_new_confirmation(cloud):
+    def reconnect(message, response_type):
+        cloud.token.claims["mcp_grant_id"] = str(uuid4())
+        return confirm(message, response_type)
+
+    cloud.ctx.elicit.side_effect = reconnect
+    with pytest.raises(ToolError, match="unchanged authorization"):
+        await run_deployment(cloud.ctx, **ARGS)
+    assert not cloud.posts
+
+
 async def test_different_actor_does_not_reuse_the_same_key(cloud):
     await run_deployment(cloud.ctx, **ARGS)
     cloud.token.claims["actor_id"] = str(uuid4())

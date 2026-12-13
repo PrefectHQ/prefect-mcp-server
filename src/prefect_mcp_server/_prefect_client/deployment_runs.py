@@ -334,12 +334,12 @@ async def start(
     plan: Preview,
     operation: UUID,
 ) -> WriteResult:
-    # An operation keeps its key across retries, even after a bearer refresh.
-    # Changing parameters under a reused key must not create another run.
+    # Reconnecting issues a new grant. Check it on every attempt, but keep the
+    # same operation key across grants so a lost response cannot duplicate a run.
     if grant.expires <= time.time():
         raise Rejected("permission", "current individual Cloud session")
     identity = (
-        f"deployment-run:{grant.actor}:{grant.grant_id}:{grant.account}:"
+        f"deployment-run:{grant.actor}:{grant.account}:"
         f"{grant.workspace}:{plan.deployment_id}:{operation}"
     )
     key = hashlib.sha256(identity.encode()).hexdigest()
