@@ -2,6 +2,7 @@
 
 import logging
 from asyncio import CancelledError
+from contextlib import suppress
 from contextvars import ContextVar
 
 import mcp.types as mt
@@ -11,13 +12,26 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.types import ExceptionCallbackHelper
 from mcp.server.lowlevel.server import request_ctx
+from opentelemetry.context import Context
+from opentelemetry.metrics import get_meter
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import Span, StatusCode, get_current_span
+from opentelemetry.trace import (
+    INVALID_SPAN,
+    Span,
+    StatusCode,
+    get_current_span,
+    set_span_in_context,
+)
 from pydantic import ValidationError as PydanticValidationError
 
 # The FastMCP logger is process-wide, but calls belong to individual tasks.
 # None means the record came from outside this server's tool middleware.
 _current_tool: ContextVar[str | None] = ContextVar("prefect_mcp_tool", default=None)
+_tool_calls = get_meter(__name__).create_counter(
+    "prefect.mcp.tool.calls", unit="{call}"
+)
+# Keep the aggregate independent of trace exemplars and any caller's span.
+_metric_context = set_span_in_context(INVALID_SPAN, Context())
 
 
 def _scrub_tool_arguments(record: logging.LogRecord) -> bool:
@@ -90,8 +104,16 @@ def scrub_mcp_exception(helper: ExceptionCallbackHelper) -> None:
         _record_error(helper.span, helper.exception)
 
 
+def _failed(result: ToolResult) -> bool:
+    # Prefect can report a failure inside an otherwise successful MCP response.
+    data = getattr(result, "structured_content", None)
+    return getattr(result, "is_error", False) is True or (
+        isinstance(data, dict) and data.get("success") is False
+    )
+
+
 class ToolTelemetryMiddleware(Middleware):
-    """Add safe tool metadata to the existing Logfire MCP request span."""
+    """Count known tool outcomes independently of MCP request span sampling."""
 
     def __init__(self, names: frozenset[str]):
         self.names = names
@@ -112,22 +134,33 @@ class ToolTelemetryMiddleware(Middleware):
         span = get_current_span()
         tracing = span.is_recording() and _is_mcp_span(span)
         token = _current_tool.set(name if known else "<unknown>")
+        outcome = "error"
         try:
             if tracing and known:
                 span.set_attribute("gen_ai.tool.name", name)
             result = await call_next(context)
         except (Exception, CancelledError) as exc:
+            if isinstance(exc, CancelledError):
+                outcome = "cancelled"
             if tracing:
                 _record_error(span, exc)
             raise
+        else:
+            if not _failed(result):
+                outcome = "success"
+            if tracing and outcome == "error":
+                span.set_attribute("error.type", "tool_error")
+                span.set_status(StatusCode.ERROR)
+            elif tracing:
+                span.set_status(StatusCode.OK)
+            return result
         finally:
             _current_tool.reset(token)
-
-        if not tracing:
-            return result
-        if getattr(result, "is_error", False):
-            span.set_attribute("error.type", "tool_error")
-            span.set_status(StatusCode.ERROR)
-        else:
-            span.set_status(StatusCode.OK)
-        return result
+            if known:
+                # Metric collection must never replace a result or cancellation.
+                with suppress(Exception):
+                    _tool_calls.add(
+                        1,
+                        {"gen_ai.tool.name": name, "outcome": outcome},
+                        context=_metric_context,
+                    )

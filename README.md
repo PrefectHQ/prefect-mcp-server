@@ -320,6 +320,14 @@ filters work without a sampled trace. Other servers and unrelated messages
 are unaffected. The DEBUG filter depends on FastMCP's operation logger and
 message template. Run `tests/test_telemetry.py` when upgrading the SDK.
 
+The OpenTelemetry counter `prefect.mcp.tool.calls` counts each known tool call
+that reaches the middleware, independently of trace sampling. Its only labels
+are `gen_ai.tool.name` and `outcome` (`success`, `error` or `cancelled`).
+Unknown names are excluded. Exceptions, MCP error results and an explicit
+top-level `"success": false` in structured output count as errors and mark
+recorded request spans accordingly. Empty results and nested fields do not
+indicate failure. The counter uses the configured metrics provider.
+
 ## Other MCP Clients
 
 <details>

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import subprocess
 import sys
 from io import StringIO
@@ -17,11 +18,13 @@ from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.testing import TestExporter
 from mcp.shared.exceptions import McpError
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader, Sum
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.trace import INVALID_SPAN, StatusCode
 
 
-def test_mcp_telemetry(tmp_path: Path, capfd: pytest.CaptureFixture[str]):
+@pytest.mark.parametrize("rate", ["0", "1"])
+def test_mcp_telemetry(tmp_path: Path, capfd: pytest.CaptureFixture[str], rate: str):
     # Both the MCP SDK hooks and OpenTelemetry provider are process-wide.
     # Start clean, with no developer credentials and no changes to other tests.
     subprocess.run(
@@ -30,8 +33,8 @@ def test_mcp_telemetry(tmp_path: Path, capfd: pytest.CaptureFixture[str]):
         env={
             "HOME": str(tmp_path),
             "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
-            "LOGFIRE_SAMPLING_HEAD_RATE": "1",
-            "LOGFIRE_SAMPLING_BACKGROUND_RATE": "1",
+            "LOGFIRE_SAMPLING_HEAD_RATE": rate,
+            "LOGFIRE_SAMPLING_BACKGROUND_RATE": rate,
         },
         check=True,
         timeout=60,
@@ -78,14 +81,60 @@ async def test_unsampled_logs_are_scoped_to_the_call():
     ]
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        {},
+        {"success": 0},
+        {"success": "false"},
+        {"success": None},
+        {"error": "text", "value": {"success": False}},
+    ],
+)
+def test_content_is_not_a_failure_signal(data: dict[str, object] | None):
+    from prefect_mcp_server.telemetry import _failed
+
+    assert not _failed(ToolResult(content='{"success":false}', structured_content=data))
+
+
+def _check_counts(reader: InMemoryMetricReader):
+    data = reader.get_metrics_data()
+    assert data is not None
+    (calls,) = [
+        metric.data
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == "prefect.mcp.tool.calls"
+    ]
+    assert isinstance(calls, Sum) and calls.is_monotonic
+    counts = {}
+    for point in calls.data_points:
+        labels = point.attributes or {}
+        assert set(labels) == {"gen_ai.tool.name", "outcome"}
+        assert not point.exemplars
+        key = (labels["gen_ai.tool.name"], labels["outcome"])
+        assert key not in counts
+        counts[key] = point.value
+    assert counts == {
+        ("get_flows", "success"): 2,
+        ("get_flows", "error"): 5,
+        ("get_flows", "cancelled"): 1,
+        ("orientation", "success"): 1,
+    }, counts
+
+
 async def _exercise_server():
     exporter = TestExporter()
+    reader = InMemoryMetricReader()
     configure = logfire.configure
 
     def capture(**options):
         options.update(
             send_to_logfire=False,
             console=False,
+            metrics=logfire.MetricsOptions(additional_readers=[reader]),
             additional_span_processors=[SimpleSpanProcessor(exporter)],
         )
         return configure(**options)
@@ -117,11 +166,15 @@ async def _exercise_server():
         ],
         "error": None,
     }
+    empty = {**output, "count": 0, "flows": []}
+    unsuccessful = {**empty, "success": False, "error": "mcp-fixture-detail"}
     with patch.object(
         server._prefect_client,
         "get_flows",
         side_effect=[
             output,
+            empty,
+            unsuccessful,
             ToolError("mcp-fixture-error"),
             ToolResult(content="mcp-fixture-result", is_error=True),
             RuntimeError("mcp-fixture-unexpected"),
@@ -138,6 +191,9 @@ async def _exercise_server():
                 == "mcp-fixture-input"
             )
             assert result.structured_content == output
+            assert (await client.call_tool("get_flows", {})).structured_content == empty
+            reported = await client.call_tool("get_flows", {})
+            assert not reported.is_error and reported.structured_content == unsuccessful
             invalid = await client.call_tool(
                 "get_flows", {"limit": "mcp-fixture-invalid"}, raise_on_error=False
             )
@@ -165,6 +221,11 @@ async def _exercise_server():
     for span in exporter.exported_spans:
         assert "mcp-fixture-" not in span.to_json(), span.name
 
+    _check_counts(reader)
+    if os.getenv("LOGFIRE_SAMPLING_HEAD_RATE") == "0":
+        assert not exporter.exported_spans
+        return
+
     finished = [
         span
         for span in exporter.exported_spans
@@ -184,16 +245,19 @@ async def _exercise_server():
             )
     assert calls == [
         ("get_flows", None, StatusCode.OK),
+        ("get_flows", None, StatusCode.OK),
+        ("get_flows", "tool_error", StatusCode.ERROR),
         ("get_flows", "ValidationError", StatusCode.ERROR),
         ("get_flows", "tool_error", StatusCode.ERROR),
         ("get_flows", "tool_error", StatusCode.ERROR),
         ("get_flows", "tool_error", StatusCode.ERROR),
         (None, "unknown_tool", StatusCode.ERROR),
         ("get_flows", "cancelled", StatusCode.ERROR),
-    ]
+    ], calls
 
     app = next(s for s in finished if s.name == "application")
     assert "gen_ai.tool.name" not in (app.attributes or {})
+    assert "prefect.mcp.tool.calls" not in app.to_json()
     assert app.status.status_code == StatusCode.ERROR
     assert "application detail" in app.to_json()
 
@@ -203,7 +267,7 @@ async def _exercise_server():
     assert "mcp-fixture-" not in logs
     assert "unknown_tool" not in logs
     assert "[Shared name] Handler called: list_tools" in logs
-    assert logs.count("Handler called: call_tool get_flows") == 6
+    assert logs.count("Handler called: call_tool get_flows") == 8
     assert logs.count("Handler called: call_tool <unknown>") == 1
     async with Client(FastMCP(mcp.name)) as other:
         await other.session.call_tool("unrelated", {"marker": "kept"})
