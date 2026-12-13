@@ -2,6 +2,7 @@
 
 from prefect_mcp_server._prefect_client.artifacts import get_artifacts
 from prefect_mcp_server._prefect_client.automations import get_automations
+from prefect_mcp_server._prefect_client.blocks import get_blocks
 from prefect_mcp_server._prefect_client.client import get_prefect_client
 from prefect_mcp_server._prefect_client.concurrency_limits import (
     get_global_concurrency_limits,
@@ -19,6 +20,7 @@ from prefect_mcp_server._prefect_client.flows import get_flows
 from prefect_mcp_server._prefect_client.identity import get_identity
 from prefect_mcp_server._prefect_client.rate_limits import get_rate_limits
 from prefect_mcp_server._prefect_client.task_runs import get_task_run, get_task_runs
+from prefect_mcp_server._prefect_client.variables import get_variables
 from prefect_mcp_server._prefect_client.work_pools import get_work_pool, get_work_pools
 
 __all__ = [
@@ -27,6 +29,7 @@ __all__ = [
     "call_execution_plan_api",
     "get_artifacts",
     "get_automations",
+    "get_blocks",
     "get_deployments",
     "get_flow_run",
     "get_flow_run_logs",
@@ -38,6 +41,7 @@ __all__ = [
     "get_rate_limits",
     "get_task_run",
     "get_task_runs",
+    "get_variables",
     "get_work_pool",
     "get_work_pools",
 ]
