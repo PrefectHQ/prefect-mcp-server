@@ -309,8 +309,10 @@ known tool name (`gen_ai.tool.name`), timing, status and error category
 (`error.type`). The server redacts request and response payloads and omits SDK
 exception details. It suppresses the `fastmcp` instrumentation scope throughout
 the process because the extra client, server and delegation spans can copy
-raw values into error descriptions. FastMCP's ordinary validation warnings
-can still include invalid inputs. Treat those logs as sensitive.
+raw values into error descriptions. For this server's tool calls, the FastMCP
+server logger keeps validation and execution error categories and known tool
+names while omitting invalid arguments and exception tracebacks. This also
+applies when a request is not sampled. Other application logs are unaffected.
 
 ## Other MCP Clients
 
