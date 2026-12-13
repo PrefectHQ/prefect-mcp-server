@@ -555,6 +555,25 @@ async def test_different_actor_does_not_reuse_the_same_key(cloud):
     assert cloud.posts[0]["idempotency_key"] != cloud.posts[1]["idempotency_key"]
 
 
+async def test_confirm_with_normalized_json_numbers(cloud):
+    inputs = {"count": 1e18}
+    await run_deployment(cloud.ctx, parameters=inputs, **ARGS)
+    run = next(iter(cloud.runs.values()))
+    run["parameters"]["count"] = 10**18
+    await run_deployment(cloud.ctx, parameters=inputs, **ARGS)
+    run["parameters"]["count"] += 1
+    with pytest.raises(ToolError, match="could not be verified"):
+        await run_deployment(cloud.ctx, parameters=inputs, **ARGS)
+
+
+@pytest.mark.parametrize("count", [1e20, -(10**20), 2**64])
+async def test_unrepresentable_numbers_never_prompt_or_launch(cloud, count):
+    with pytest.raises(ToolError):
+        await run_deployment(cloud.ctx, parameters={"count": count}, **ARGS)
+    cloud.ctx.elicit.assert_not_awaited()
+    assert not cloud.posts
+
+
 async def test_true_is_not_a_verified_echo_of_integer_one(cloud):
     await run_deployment(cloud.ctx, **ARGS)
     next(iter(cloud.runs.values()))["parameters"]["count"] = True

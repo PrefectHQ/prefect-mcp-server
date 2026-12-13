@@ -6,6 +6,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -225,6 +226,9 @@ def _check_parameters(
     elif isinstance(value, list):
         for item in value:
             _check_parameters(item, schema.get("items", {}), root, depth + 1)
+    elif type(value) in (int, float):
+        if not -(2**63) <= Decimal(str(value)) < 2**64:
+            raise Rejected("rule", "parameter number outside the supported range")
     elif isinstance(value, str) and not _SHORT_LITERAL.fullmatch(value):
         raise Rejected("rule", "short literal text inputs only")
 
@@ -328,6 +332,19 @@ def _validation_reason(response: httpx.Response, plan: Preview) -> str:
     return "deployment parameter validation or configuration"
 
 
+def _comparable_inputs(data: str) -> object:
+    """Compare JSON numbers by value while keeping booleans distinct.
+
+    Storage can return 1e18 as 1000000000000000000. Tuples never occur
+    in decoded JSON, so a wrapped number cannot equal a boolean or array.
+    """
+
+    def number(text: str) -> tuple[Decimal]:
+        return (Decimal(text),)
+
+    return json.loads(data, parse_int=number, parse_float=number)
+
+
 async def start(
     client: httpx.AsyncClient,
     grant: Grant,
@@ -371,9 +388,8 @@ async def start(
         or run["deployment_version_id"] != version_id
         or run.get("flow_id") != str(plan.flow_id)
         or run.get("idempotency_key") != key
-        # JSON distinguishes true and 1, unlike Python dictionary equality.
-        or json.dumps(run.get("parameters"), sort_keys=True, allow_nan=False)
-        != plan.parameters
+        or _comparable_inputs(json.dumps(run.get("parameters"), allow_nan=False))
+        != _comparable_inputs(plan.parameters)
     ):
         raise ValueError("Unconfirmed deployment run")
     return WriteResult(
