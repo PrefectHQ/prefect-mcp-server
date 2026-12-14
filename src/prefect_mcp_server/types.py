@@ -49,6 +49,26 @@ class ArtifactsResult(TypedDict):
     error: str | None
 
 
+class AssetInfo(TypedDict):
+    key: str
+    latest_materialization_flow_run_id: str | None
+    latest_reference_flow_run_id: str | None
+
+
+class AssetRuns(TypedDict):
+    since: str
+    until: str
+    producer_flow_run_ids: list[str]
+    downstream_flow_run_ids: list[str]
+    next_offset: int | None
+
+
+class AssetsResult(TypedDict):
+    assets: list[AssetInfo]
+    next_page_token: str | None
+    runs: AssetRuns | None
+
+
 class VariableInfo(TypedDict):
     id: str
     name: str
