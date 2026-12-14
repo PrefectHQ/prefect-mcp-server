@@ -43,10 +43,24 @@ Provider defaults:
 - **anthropic** (default): simple=claude-haiku-4-5, reasoning=claude-sonnet-4-6
 - **openai**: simple=gpt-4o, reasoning=gpt-4.1
 
+### required global concurrency check
+
+CI runs `test_agent_checks_global_capacity` once with the default reasoning model,
+`anthropic:claude-sonnet-4-6`. The pass threshold is **1 of 1**. The agent must
+use `get_global_concurrency_limits` without any tool errors, report the named
+limit's active state and exact occupancy, and determine whether four loads can
+start together. The local Prefect API has a similarly named staging limit with
+different capacity. Only this scenario enables the optional tools on its server.
+
+CI checks the shared pytest report. A missing, skipped, duplicate or failed
+required case fails the eval job. Other behavioral failures remain advisory.
+Run just this scenario with `uv run --frozen pytest evals/test_global_concurrency_limits.py`.
+
 ## current evals
 
 | eval | description | status | issue |
 |------|-------------|--------|-------|
+| **test_agent_checks_global_capacity** | checks whether a batch fits under a named global concurrency limit | ✅ required | - |
 | **test_last_failing_flow_run** | verifies agent can identify and describe the last failing flow run | ✅ implemented | - |
 | **test_list_flows** | verifies agent can list flows in the workspace | ✅ implemented | - |
 | **test_flow_run_failure_reason** | verifies agent can identify why a flow run failed | ✅ implemented | [#38](https://github.com/PrefectHQ/prefect-mcp-server/issues/38) |
