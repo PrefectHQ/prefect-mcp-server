@@ -29,6 +29,26 @@ class GlobalConcurrencyLimitsResult(TypedDict):
     error: str | None
 
 
+class ArtifactInfo(TypedDict):
+    """List results omit content until the caller selects an artifact by ID."""
+
+    id: str
+    key: str | None
+    type: str | None
+    created: str | None
+    flow_run_id: str | None
+    task_run_id: str | None
+    description: NotRequired[str | None]
+    data: NotRequired[Any]
+
+
+class ArtifactsResult(TypedDict):
+    success: bool
+    artifacts: list[ArtifactInfo]
+    next_offset: int | None
+    error: str | None
+
+
 class FlowDetail(TypedDict):
     """Flow information."""
 
