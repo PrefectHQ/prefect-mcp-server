@@ -1,6 +1,6 @@
 """Read-only Cloud workspace connections."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -12,7 +12,7 @@ from prefect_mcp_server._prefect_client.client import get_prefect_client
 
 
 @asynccontextmanager
-async def cloud_workspace(workspace_id: UUID | None) -> AsyncIterator[PrefectClient]:
+async def cloud_workspace(workspace_id: UUID | None) -> AsyncGenerator[PrefectClient]:
     """Resolve consent first, then check the request's actual API target."""
     async with get_prefect_client(workspace_id=workspace_id) as client:
         parts = urlsplit(str(client.api_url)).path.rstrip("/").split("/")
