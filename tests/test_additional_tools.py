@@ -5,7 +5,11 @@ from pathlib import Path
 import pytest
 from fastmcp.client import Client
 
-from prefect_mcp_server.server import ADDITIONAL_READ_TOOLS, build_prefect_mcp_server
+from prefect_mcp_server.server import (
+    ADDITIONAL_CLOUD_READ_TOOLS,
+    ADDITIONAL_READ_TOOLS,
+    build_prefect_mcp_server,
+)
 from prefect_mcp_server.settings import ExperimentalSettings, settings
 
 
@@ -27,15 +31,43 @@ async def test_disabled_tools_cannot_be_called_by_name(
     monkeypatch.setattr(settings.experimental, "additional_tools_enabled", False)
     monkeypatch.setattr(settings.experimental, "execution_plans_enabled", True)
     server = build_prefect_mcp_server(
-        include_docs_proxy=False, include_cloud_oauth_tools=oauth
+        include_docs_proxy=False,
+        include_cloud_tools=True,
+        include_cloud_oauth_tools=oauth,
     )
     async with Client(server) as client:
         names = {tool.name for tool in await client.list_tools()}
         assert "execution_plans_get_schema" in names
-        for tool in ADDITIONAL_READ_TOOLS:
+        for tool in (*ADDITIONAL_READ_TOOLS, *ADDITIONAL_CLOUD_READ_TOOLS):
             assert tool.__name__ not in names
             result = await client.call_tool(tool.__name__, {}, raise_on_error=False)
             assert result.is_error
+
+
+@pytest.mark.parametrize("cloud,oauth", [(False, False), (True, False), (True, True)])
+async def test_optional_cloud_reads_require_cloud(
+    monkeypatch: pytest.MonkeyPatch, cloud: bool, oauth: bool
+):
+    monkeypatch.setattr(settings.experimental, "additional_tools_enabled", True)
+    server = build_prefect_mcp_server(
+        include_docs_proxy=False,
+        include_cloud_tools=cloud,
+        include_cloud_oauth_tools=oauth,
+    )
+    async with Client(server) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+        for fn in ADDITIONAL_CLOUD_READ_TOOLS:
+            if not cloud:
+                assert fn.__name__ not in tools
+                result = await client.call_tool(fn.__name__, {}, raise_on_error=False)
+                assert result.is_error
+                continue
+            tool = tools[fn.__name__]
+            assert tool.annotations and tool.annotations.readOnlyHint
+            assert tool.annotations.destructiveHint is False
+            for other in tools:
+                if other != tool.name:
+                    assert other not in (tool.description or "")
 
 
 async def test_optional_reads_do_not_enable_execution_plans(

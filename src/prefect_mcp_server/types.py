@@ -80,6 +80,19 @@ class BlocksResult(TypedDict):
     error: str | None
 
 
+class DeploymentVersionChange(TypedDict):
+    version_id: str
+    created: str
+    compared_to_id: str | None
+    compared_to_created: str | None
+    changed_fields: list[str] | None
+
+
+class DeploymentVersionsResult(TypedDict):
+    versions: list[DeploymentVersionChange]
+    next_page: int | None
+
+
 class FlowDetail(TypedDict):
     """Flow information."""
 
