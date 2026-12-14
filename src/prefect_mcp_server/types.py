@@ -113,6 +113,19 @@ class DeploymentVersionsResult(TypedDict):
     next_page: int | None
 
 
+class DirectWorkspaceMember(TypedDict):
+    user_id: str
+    handle: str | None
+    workspace_role_id: str
+
+
+class WorkspaceMembersResult(TypedDict):
+    workspace_id: str
+    direct_members: list[DirectWorkspaceMember]
+    indirect_access: Literal["unknown"]
+    next_offset: int | None
+
+
 class FlowDetail(TypedDict):
     """Flow information."""
 

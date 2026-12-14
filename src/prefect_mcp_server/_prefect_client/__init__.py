@@ -29,6 +29,7 @@ from prefect_mcp_server._prefect_client.rate_limits import get_rate_limits
 from prefect_mcp_server._prefect_client.task_runs import get_task_run, get_task_runs
 from prefect_mcp_server._prefect_client.variables import get_variables
 from prefect_mcp_server._prefect_client.work_pools import get_work_pool, get_work_pools
+from prefect_mcp_server._prefect_client.workspace_members import get_workspace_members
 
 __all__ = [
     "fetch_dashboard",
@@ -54,4 +55,5 @@ __all__ = [
     "get_variables",
     "get_work_pool",
     "get_work_pools",
+    "get_workspace_members",
 ]
