@@ -5,6 +5,7 @@ from uuid import UUID
 
 import httpx
 from fastmcp.exceptions import ToolError
+from pydantic import JsonValue
 
 from prefect_mcp_server._prefect_client.cloud_reads import cloud_workspace
 from prefect_mcp_server.types import DeploymentVersionChange, DeploymentVersionsResult
@@ -27,6 +28,24 @@ _VERSION_FIELDS = (
 )
 
 
+def _same_json(left: JsonValue, right: JsonValue) -> bool:
+    # Python equates True with 1 and False with 0, even inside lists and dicts.
+    pending = [(left, right)]
+    while pending:
+        a, b = pending.pop()
+        if isinstance(a, dict) and isinstance(b, dict):
+            if a.keys() != b.keys():
+                return False
+            pending.extend((value, b[key]) for key, value in a.items())
+        elif isinstance(a, list) and isinstance(b, list):
+            if len(a) != len(b):
+                return False
+            pending.extend(zip(a, b))
+        elif isinstance(a, bool) != isinstance(b, bool) or a != b:
+            return False
+    return True
+
+
 def _change(
     version: dict[str, Any], previous: dict[str, Any] | None
 ) -> DeploymentVersionChange:
@@ -36,7 +55,9 @@ def _change(
         "compared_to_id": previous["id"] if previous else None,
         "compared_to_created": previous["created"] if previous else None,
         "changed_fields": [
-            key for key in _VERSION_FIELDS if version.get(key) != previous.get(key)
+            key
+            for key in _VERSION_FIELDS
+            if not _same_json(version.get(key), previous.get(key))
         ]
         if previous
         else None,

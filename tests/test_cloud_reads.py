@@ -110,6 +110,41 @@ async def test_compare_omits_values_and_unknown_fields(sdk, mcp):
     assert "private" not in str(result)
 
 
+@pytest.mark.parametrize("history", [True, False])
+async def test_version_comparison_distinguishes_booleans_from_numbers(
+    sdk, mcp, history
+):
+    older = version(
+        1,
+        enforce_parameter_schema=False,
+        parameters={"private": [{"enabled": False}]},
+        labels={"pinned": 1},
+        job_variables={"count": 1, "flags": [True, False]},
+    )
+    newer = version(
+        2,
+        enforce_parameter_schema=0,
+        parameters={"private": [{"enabled": 0}]},
+        labels={"pinned": True},
+        job_variables={"flags": [True, False], "count": 1.0},
+    )
+    if history:
+        sdk.request.return_value = response({"results": [newer, older], "pages": 1})
+        args = ARGS
+    else:
+        sdk.request.side_effect = [response(older), response(newer)]
+        args = ARGS | {"from_version_id": older["id"], "to_version_id": newer["id"]}
+
+    result = await mcp.call_tool("get_deployment_versions", args)
+
+    assert result.structured_content["versions"][0]["changed_fields"] == [
+        "labels",
+        "parameters",
+        "enforce_parameter_schema",
+    ]
+    assert "private" not in str(result)
+
+
 async def test_compare_needs_both_versions(sdk, mcp):
     result = await mcp.call_tool(
         "get_deployment_versions",
