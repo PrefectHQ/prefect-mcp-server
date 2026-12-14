@@ -21,7 +21,10 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
-          # Build releases without a cache that pull request runs could have written.
+          version: "0.13.15"
+          # SHA-256 of uv-x86_64-unknown-linux-gnu.tar.gz in the uv 0.13.15 release.
+          checksum: "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
+          # Build releases without restoring a cache that a run on main wrote.
           enable-cache: false
 
       - name: Validate server.json version matches tag
@@ -49,7 +52,7 @@ jobs:
           echo "✅ All versions match: $TAG_VERSION"
 
       - name: Build
-        run: uv build
+        run: uv build --build-constraint build-constraints.txt --require-hashes
 
       - name: Publish to PyPI
         run: uv publish -v dist/*
