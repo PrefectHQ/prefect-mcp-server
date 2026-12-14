@@ -259,7 +259,9 @@ async def get_flow_runs(
                 # Get flow name from labels
                 flow_name_from_labels = None
                 if flow_run.labels:
-                    flow_name_from_labels = flow_run.labels.get("prefect.flow.name")
+                    flow_name = flow_run.labels.get("prefect.flow.name")
+                    if flow_name is not None:
+                        flow_name_from_labels = str(flow_name)
 
                 # Calculate duration
                 duration = None
