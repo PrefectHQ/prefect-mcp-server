@@ -2,6 +2,9 @@
 
 from prefect_mcp_server._prefect_client.automations import get_automations
 from prefect_mcp_server._prefect_client.client import get_prefect_client
+from prefect_mcp_server._prefect_client.concurrency_limits import (
+    get_global_concurrency_limits,
+)
 from prefect_mcp_server._prefect_client.dashboard import fetch_dashboard
 from prefect_mcp_server._prefect_client.deployments import get_deployments
 from prefect_mcp_server._prefect_client.events import fetch_events
@@ -27,6 +30,7 @@ __all__ = [
     "get_flow_run_logs",
     "get_flow_runs",
     "get_flows",
+    "get_global_concurrency_limits",
     "get_identity",
     "get_prefect_client",
     "get_rate_limits",

@@ -92,6 +92,10 @@ class ExperimentalSettings(BaseSettings):
         default=False,
         description="Whether to enable the experimental execution-plan authoring MCP surface",
     )
+    additional_tools_enabled: bool = Field(
+        default=False,
+        description="Register additional experimental tools when the server starts.",
+    )
 
 
 class Settings(BaseSettings):

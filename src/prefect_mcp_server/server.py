@@ -12,6 +12,7 @@ from fastmcp.server.auth import AuthProvider
 from fastmcp.server.providers.proxy import ProxyClient
 from mcp.types import ToolAnnotations
 from prefect.client.base import ServerType, determine_server_type
+from prefect.types import Name
 from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
@@ -30,6 +31,7 @@ from prefect_mcp_server.types import (
     EventsResult,
     FlowRunsResult,
     FlowsResult,
+    GlobalConcurrencyLimitsResult,
     IdentityResult,
     LogsResult,
     RateLimitsResult,
@@ -120,6 +122,22 @@ async def get_dashboard(
     Essential for diagnosing flow run delays and bottlenecks.
     """
     return await _prefect_client.fetch_dashboard(workspace_id=workspace_id)
+
+
+async def get_global_concurrency_limits(
+    workspace_id: WorkspaceId | None = None,
+    name: Annotated[Name | None, Field(description="Exact limit name.")] = None,
+    limit: Annotated[int, Field(ge=1, le=100)] = 50,
+    offset: Annotated[int, Field(ge=0)] = 0,
+) -> GlobalConcurrencyLimitsResult:
+    """Inspect global concurrency limits, including inactive limits.
+
+    Each result includes the slot limit and current occupancy. Pass next_offset
+    as offset until it is null to list every limit in the workspace.
+    """
+    return await _prefect_client.get_global_concurrency_limits(
+        name=name, limit=limit, offset=offset, workspace_id=workspace_id
+    )
 
 
 async def get_deployments(
@@ -558,6 +576,7 @@ CORE_TOOLS = (
 )
 
 CLOUD_TOOLS = (review_rate_limits,)
+ADDITIONAL_READ_TOOLS = (get_global_concurrency_limits,)
 CLOUD_OAUTH_TOOLS = (list_authorized_workspaces,)
 EXECUTION_PLAN_TOOLS = execution_plans.EXECUTION_PLAN_TOOLS
 
@@ -624,6 +643,11 @@ def build_prefect_mcp_server(
 
     for tool in CORE_TOOLS:
         server.tool(annotations=tool_annotations(tool, read_only=True))(tool)
+
+    # Unregistered tools are unavailable even to clients that cached their names.
+    if settings.experimental.additional_tools_enabled:
+        for tool in ADDITIONAL_READ_TOOLS:
+            server.tool(annotations=tool_annotations(tool, read_only=True))(tool)
 
     should_include_cloud_tools = (
         include_cloud_tools

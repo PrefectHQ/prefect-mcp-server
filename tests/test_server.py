@@ -110,6 +110,7 @@ async def test_all_prefect_tools_declare_submission_annotations(
 async def test_tool_descriptions_do_not_route_between_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(settings.experimental, "additional_tools_enabled", True)
     monkeypatch.setattr(settings.experimental, "execution_plans_enabled", False)
     server = build_prefect_mcp_server(
         include_docs_proxy=False,

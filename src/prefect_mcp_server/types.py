@@ -25,6 +25,7 @@ class GlobalConcurrencyLimitsResult(TypedDict):
 
     success: bool
     limits: list[GlobalConcurrencyLimitInfo]
+    next_offset: int | None
     error: str | None
 
 
