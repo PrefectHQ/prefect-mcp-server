@@ -49,6 +49,37 @@ class ArtifactsResult(TypedDict):
     error: str | None
 
 
+class VariableInfo(TypedDict):
+    id: str
+    name: str
+    tags: list[str]
+    value: NotRequired[Any]
+
+
+class VariablesResult(TypedDict):
+    success: bool
+    variables: list[VariableInfo]
+    next_offset: int | None
+    error: str | None
+
+
+class BlockInfo(TypedDict):
+    id: str
+    name: str | None
+    block_type_id: str
+    block_type_name: str | None
+    block_schema_id: str
+    schema: NotRequired[dict[str, Any]]
+    data: NotRequired[dict[str, Any]]
+
+
+class BlocksResult(TypedDict):
+    success: bool
+    blocks: list[BlockInfo]
+    next_offset: int | None
+    error: str | None
+
+
 class FlowDetail(TypedDict):
     """Flow information."""
 
