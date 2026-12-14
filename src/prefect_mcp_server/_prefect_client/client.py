@@ -2,8 +2,9 @@
 
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -49,7 +50,7 @@ def _oauth_access_token(workspace_id: UUID | None) -> str | None:
 @asynccontextmanager
 async def get_prefect_client(
     workspace_id: UUID | None = None,
-) -> AsyncIterator[PrefectClient]:
+) -> AsyncGenerator[PrefectClient]:
     """get a prefect client using credentials from context or environment.
 
     this function first checks if credentials were provided via http headers
@@ -88,7 +89,7 @@ async def get_prefect_client(
         logger.debug("Using per-request credentials from context: api_url=%s", api_url)
 
         # create client with overridden settings
-        client_kwargs = {}
+        client_kwargs: dict[str, Any] = {}
         if api_url:
             client_kwargs["api"] = api_url
         if api_key:
@@ -115,7 +116,7 @@ async def get_prefect_client(
 @asynccontextmanager
 async def get_prefect_cloud_client(
     workspace_id: UUID | None = None,
-) -> AsyncIterator[CloudClient]:
+) -> AsyncGenerator[CloudClient]:
     """get a cloud client using credentials from context or environment.
 
     similar to get_prefect_client, this extracts credentials from context
