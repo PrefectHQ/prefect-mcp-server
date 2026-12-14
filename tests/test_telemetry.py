@@ -36,9 +36,46 @@ async def test_locally_registered_tools_have_bounded_metric_names(oauth: bool):
     (telemetry,) = (
         m for m in server.middleware if isinstance(m, ToolTelemetryMiddleware)
     )
-    registered = {tool.name for tool in await server.local_provider.list_tools()}
-    assert registered
-    assert not registered - telemetry.names
+
+    @server.tool
+    def optional_read() -> str:
+        return "ok"
+
+    async with Client(server) as client:
+        registered = {tool.name for tool in await server.local_provider.list_tools()}
+        assert "optional_read" in registered
+        assert telemetry.names == registered
+        with patch("prefect_mcp_server.telemetry._tool_calls") as counter:
+            await client.call_tool("optional_read", {})
+            await client.call_tool("untrusted_name", {}, raise_on_error=False)
+        counter.add.assert_called_once()
+        assert counter.add.call_args.args[1] == {
+            "gen_ai.tool.name": "optional_read",
+            "outcome": "success",
+        }
+
+
+async def test_proxy_cannot_expand_metric_names():
+    from prefect_mcp_server.server import build_prefect_mcp_server
+    from prefect_mcp_server.telemetry import ToolTelemetryMiddleware
+
+    proxy = FastMCP("Test docs")
+
+    @proxy.tool
+    def unexpected() -> str:
+        return "ok"
+
+    with patch("prefect_mcp_server.server.create_proxy", return_value=proxy):
+        server = build_prefect_mcp_server(include_docs_proxy=True)
+    (telemetry,) = (
+        m for m in server.middleware if isinstance(m, ToolTelemetryMiddleware)
+    )
+    async with Client(server) as client:
+        assert "docs_unexpected" in {tool.name for tool in await client.list_tools()}
+        assert {name for name in telemetry.names if name.startswith("docs_")} == {
+            "docs_search_prefect",
+            "docs_get_release_notes",
+        }
 
 
 @pytest.mark.parametrize("rate", ["0", "1"])
