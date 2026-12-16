@@ -6,7 +6,11 @@ from uuid import UUID
 from prefect.client.schemas.sorting import TaskRunSort
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
-from prefect_mcp_server.types import TaskRunDetail, TaskRunResult, TaskRunsResult
+from prefect_mcp_server.types import (
+    TaskRunDetail,
+    TaskRunResult,
+    TaskRunsResult,
+)
 
 
 async def get_task_run(
@@ -134,7 +138,7 @@ async def get_task_runs(
                 truncated = bool(extra)
 
             # Format the task runs
-            task_run_list = []
+            task_run_list: list[TaskRunDetail] = []
             for task_run in task_runs:
                 # Calculate duration
                 duration = None

@@ -29,6 +29,9 @@ class GlobalConcurrencyLimitsResult(TypedDict):
     error: str | None
 
 
+ArtifactField = Literal["data", "description", "key", "type"]
+
+
 class ArtifactInfo(TypedDict):
     """List results omit content until the caller selects an artifact by ID."""
 
@@ -40,6 +43,7 @@ class ArtifactInfo(TypedDict):
     task_run_id: str | None
     description: NotRequired[str | None]
     data: NotRequired[Any]
+    truncated_fields: NotRequired[list[ArtifactField]]
 
 
 class ArtifactsResult(TypedDict):
@@ -47,6 +51,26 @@ class ArtifactsResult(TypedDict):
     artifacts: list[ArtifactInfo]
     next_offset: int | None
     error: str | None
+
+
+class AssetInfo(TypedDict):
+    key: str
+    latest_materialization_flow_run_id: str | None
+    latest_reference_flow_run_id: str | None
+
+
+class AssetRuns(TypedDict):
+    since: str
+    until: str
+    producer_flow_run_ids: list[str]
+    downstream_flow_run_ids: list[str]
+    next_offset: int | None
+
+
+class AssetsResult(TypedDict):
+    assets: list[AssetInfo]
+    next_page_token: str | None
+    runs: AssetRuns | None
 
 
 class VariableInfo(TypedDict):
@@ -78,6 +102,32 @@ class BlocksResult(TypedDict):
     blocks: list[BlockInfo]
     next_offset: int | None
     error: str | None
+
+
+class DeploymentVersionChange(TypedDict):
+    version_id: str
+    created: str
+    compared_to_id: str | None
+    compared_to_created: str | None
+    changed_fields: list[str] | None
+
+
+class DeploymentVersionsResult(TypedDict):
+    versions: list[DeploymentVersionChange]
+    next_page: int | None
+
+
+class DirectWorkspaceMember(TypedDict):
+    user_id: str
+    handle: str | None
+    workspace_role_id: str
+
+
+class WorkspaceMembersResult(TypedDict):
+    workspace_id: str
+    direct_members: list[DirectWorkspaceMember]
+    indirect_access: Literal["unknown"]
+    next_offset: int | None
 
 
 class FlowDetail(TypedDict):
@@ -125,6 +175,20 @@ class EventsResult(TypedDict):
     events: list[EventInfo]  # Structured event objects for LLM consumption
     error: str | None
     total: int  # Total number of events available
+
+
+class PausedInputField(TypedDict):
+    path: str
+    required: bool
+    types: list[str]
+    item_types: list[str]
+    details_omitted: bool
+
+
+class PausedInputSchema(TypedDict):
+    input_requested: bool
+    fields: list[PausedInputField]
+    fields_omitted: bool
 
 
 class FlowRunInfo(TypedDict):

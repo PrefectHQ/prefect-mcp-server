@@ -13,12 +13,19 @@ jobs:
       contents: read # To checkout the code
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.15"
+          # SHA-256 of uv-x86_64-unknown-linux-gnu.tar.gz in the uv 0.13.15 release.
+          checksum: "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
+          # Build releases without restoring a cache that a run on main wrote.
+          enable-cache: false
 
       - name: Validate server.json version matches tag
         run: |
@@ -45,14 +52,22 @@ jobs:
           echo "✅ All versions match: $TAG_VERSION"
 
       - name: Build
-        run: uv build
+        run: uv build --build-constraint build-constraints.txt --require-hashes
 
       - name: Publish to PyPI
         run: uv publish -v dist/*
 
       - name: install mcp publisher
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.31
+          # From registry_1.8.31_checksums.txt in the same GitHub release.
+          MCP_PUBLISHER_SHA256: ad97f2a32da996c6844e8c3d2b93973a6b1970cb5353cf902c94f7283877c88f
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz
+          set -euo pipefail
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
           sudo mv mcp-publisher /usr/local/bin/
 
       - name: login to mcp registry (github oidc)

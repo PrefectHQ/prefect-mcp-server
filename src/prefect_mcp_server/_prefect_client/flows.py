@@ -7,7 +7,10 @@ import prefect.main  # noqa: F401
 from prefect.client.schemas.filters import FlowFilter
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
-from prefect_mcp_server.types import FlowsResult
+from prefect_mcp_server.types import (
+    FlowDetail,
+    FlowsResult,
+)
 
 
 async def get_flows(
@@ -46,7 +49,7 @@ async def get_flows(
                 truncated = bool(extra)
 
             # Format minimal flow information
-            flow_list = []
+            flow_list: list[FlowDetail] = []
             for flow in flows:
                 flow_list.append(
                     {

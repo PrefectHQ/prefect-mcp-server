@@ -10,9 +10,31 @@ from prefect.client.schemas.filters import (
     ArtifactFilterType,
 )
 from prefect.client.schemas.sorting import ArtifactSort
+from pydantic_core import to_json
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
-from prefect_mcp_server.types import ArtifactInfo, ArtifactsResult
+from prefect_mcp_server.types import ArtifactField, ArtifactInfo, ArtifactsResult
+
+_DETAIL_BYTES = 16 * 1024
+
+
+def _field_size(value: object) -> int:
+    # Skip serializing strings or collections already too large before encoding.
+    if isinstance(value, (str, list, dict)) and len(value) > _DETAIL_BYTES:
+        return _DETAIL_BYTES + 1
+    return len(to_json(value))
+
+
+def _bound_detail(info: ArtifactInfo) -> None:
+    # FastMCP sends both structured JSON and a text copy. Drop whole fields so
+    # that a table or report never looks complete when it has lost rows or text.
+    fields: tuple[ArtifactField, ...] = ("data", "description", "key", "type")
+    sizes = {field: _field_size(info[field]) for field in fields}
+    for field in sorted(fields, key=sizes.__getitem__, reverse=True):
+        if sizes[field] <= _DETAIL_BYTES and len(to_json(info)) <= _DETAIL_BYTES:
+            break
+        info[field] = None
+        info.setdefault("truncated_fields", []).append(field)
 
 
 async def get_artifacts(
@@ -56,6 +78,7 @@ async def get_artifacts(
         if artifact_id is not None:
             info["description"] = item.description
             info["data"] = item.data
+            _bound_detail(info)
         artifacts.append(info)
 
     return {
