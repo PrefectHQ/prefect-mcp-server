@@ -3,6 +3,11 @@
 from typing import Any
 from uuid import UUID
 
+from prefect.client.orchestration import PrefectClient
+from prefect.events.schemas.automations import Automation
+from pydantic import TypeAdapter, ValidationError
+from typing_extensions import TypedDict
+
 from prefect_mcp_server._prefect_client.client import get_prefect_client
 from prefect_mcp_server._prefect_client.utils import is_detail_query
 from prefect_mcp_server.types import (
@@ -11,57 +16,119 @@ from prefect_mcp_server.types import (
 )
 
 
+class _AnyOf(TypedDict):
+    any_: list[str]
+
+
+class _State(TypedDict):
+    eq_: bool
+
+
+class _AutomationFilter(TypedDict, total=False):
+    id: _AnyOf
+    name: _AnyOf
+    enabled: _State
+
+
+_filters = TypeAdapter(_AutomationFilter)
+
+
+# Bound the work even when a server returns small pages or no state matches.
+_MAX_PAGES = 20
+
+
+class _IncompleteLookup(Exception):
+    pass
+
+
+async def _read_matches(
+    client: PrefectClient, names: list[str] | None, enabled: bool | None, limit: int
+) -> list[Automation]:
+    """Read one match beyond the limit so truncation is observable."""
+    if names == []:
+        return []
+
+    # The SDK's list methods only read the first page. The server chooses
+    # its own page size, so a short nonempty page may still have a successor.
+    params: dict[str, Any] = {}
+    if names is not None:
+        params["automations"] = {"name": {"any_": list(dict.fromkeys(names))}}
+        params["sort"] = "UPDATED_DESC"
+    matches: list[Automation] = []
+    seen: set[UUID] = set()
+    for _ in range(_MAX_PAGES):
+        response = await client.request(
+            "POST", "/automations/filter", json={**params, "offset": len(seen)}
+        )
+        response.raise_for_status()
+        page = Automation.model_validate_list(response.json())
+        if not page:
+            return matches
+        for item in page:
+            if item.id in seen:
+                raise _IncompleteLookup
+            seen.add(item.id)
+            if names is not None and item.name not in names:
+                continue
+            if enabled is None or item.enabled == enabled:
+                matches.append(item)
+                if len(matches) > limit:
+                    return matches
+    raise _IncompleteLookup
+
+
 async def get_automations(
     filter: dict[str, Any] | None = None,
     limit: int = 100,
     workspace_id: UUID | None = None,
 ) -> AutomationsResult:
     """Get automations with optional filters."""
+    try:
+        selected = _filters.validate_python(filter or {}, strict=True, extra="forbid")
+    except ValidationError:
+        return {
+            "success": False,
+            "count": 0,
+            "automations": [],
+            "error": (
+                "Use id.any_ or name.any_ with a list of strings, "
+                "and enabled.eq_ with a boolean."
+            ),
+        }
+
+    ids = None
+    if "id" in selected:
+        try:
+            ids = list(dict.fromkeys(UUID(value) for value in selected["id"]["any_"]))
+        except ValueError:
+            return {
+                "success": False,
+                "count": 0,
+                "automations": [],
+                "error": "Invalid automation ID. Use UUIDs for id.any_ or use name.any_ for names.",
+            }
     detail = is_detail_query(filter)
+    names = selected["name"]["any_"] if "name" in selected else None
+
+    enabled = selected["enabled"]["eq_"] if "enabled" in selected else None
 
     async with get_prefect_client(workspace_id=workspace_id) as client:
         try:
-            # If filter contains an ID, fetch specific automation(s)
-            if filter and "id" in filter and "any_" in filter["id"]:
-                automation_ids = filter["id"]["any_"]
+            if ids is not None:
                 automations = []
-                for automation_id in automation_ids:
-                    try:
-                        automation = await client.read_automation(UUID(automation_id))
-                        if automation:
-                            automations.append(automation)
-                    except (ValueError, TypeError):
-                        # Invalid UUID - return helpful error
-                        return {
-                            "success": False,
-                            "count": 0,
-                            "automations": [],
-                            "error": f"Invalid automation ID '{automation_id}' - IDs must be valid UUIDs. If you have an automation name, use filter={{'name': {{'any_': ['{automation_id}']}}}} instead.",
-                        }
-            # If filter contains a name, use read_automations_by_name
-            elif filter and "name" in filter and "any_" in filter["name"]:
-                names = filter["name"]["any_"]
-                automations = []
-                for name in names:
-                    found = await client.read_automations_by_name(name)
-                    automations.extend(found)
+                for automation_id in ids:
+                    item = await client.read_automation(automation_id)
+                    if item is None or item.id != automation_id:
+                        raise _IncompleteLookup
+                    if names is not None and item.name not in names:
+                        continue
+                    if enabled is None or item.enabled == enabled:
+                        automations.append(item)
             else:
-                # Otherwise get all automations and apply filters client-side
-                automations = await client.read_automations()
-
-                # Apply enabled filter if present
-                if filter and "enabled" in filter:
-                    if "eq_" in filter["enabled"]:
-                        enabled_value = filter["enabled"]["eq_"]
-                        automations = [
-                            a for a in automations if a.enabled == enabled_value
-                        ]
-
-            # Apply limit
-            automations = automations[:limit]
+                automations = await _read_matches(client, names, enabled, limit)
 
             automation_list: list[AutomationDetail] = []
-            for automation in automations:
+            for automation in automations[:limit]:
                 # Build automation dict - compact by default
                 auto: AutomationDetail = {
                     "id": str(automation.id),
@@ -101,17 +168,22 @@ async def get_automations(
             return {
                 "success": True,
                 "detail": detail,
+                "truncated": len(automations) > limit,
                 "count": len(automation_list),
                 "automations": automation_list,
                 "error": None,
             }
 
-        except Exception as e:
+        except Exception as exc:
             return {
                 "success": False,
                 "count": 0,
                 "automations": [],
-                "error": f"Failed to fetch automations: {str(e)}",
+                "error": (
+                    "Automation lookup incomplete. Check the IDs or narrow the filters."
+                    if isinstance(exc, _IncompleteLookup)
+                    else "Could not fetch automations. Check workspace access and the requested IDs."
+                ),
             }
 
 

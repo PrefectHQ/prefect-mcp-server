@@ -630,8 +630,9 @@ async def get_automations(
     """Get automations with optional filters.
 
     Returns compact summaries by default (trigger_type, action_count).
-    Filter by specific ID(s) for full detail including trigger config,
-    actions, actions_on_trigger, and actions_on_resolve.
+    Request one to five IDs for trigger config and all action lists.
+    All filters apply together. Count is the number returned. When truncated
+    is true, more matches exist. Name matches do not establish uniqueness.
 
     Filter operators:
     - id.any_: Match specific automation IDs
