@@ -48,7 +48,28 @@ async def test_never_requests_secrets_and_masks_nested_values(
     schema = BlockSchema(
         block_type_id=block_type_id,
         checksum="example",
-        fields={"secret_fields": ["credentials.password", "tokens.*"]},
+        fields={
+            "secret_fields": ["credentials.password", "tokens.*"],
+            "properties": {
+                "credentials": {"$ref": "#/definitions/Example"},
+                "tokens": {"default": {"a": "private-default"}},
+                "inner": {"examples": ["private-example"]},
+                "port": {"type": "integer", "description": "private-description"},
+                "passphrase": {"type": "string", "writeOnly": True},
+                "token": {"type": "string", "format": "password"},
+                "other": {"type": ["object", "null"]},
+                "custom": {"type": "private-type"},
+            },
+            "definitions": {
+                "Example": {
+                    "properties": {
+                        "password": {"type": "string", "default": "private-nested"}
+                    }
+                },
+            },
+            "required": ["port"],
+            "x-extension": "private-extension",
+        },
     )
     doc = BlockDocument(
         name="example",
@@ -63,6 +84,8 @@ async def test_never_requests_secrets_and_masks_nested_values(
             "tokens": {"x": "value"},
             "inner": {"value": {"token": "private-child-value"}},
             "port": 42,
+            "passphrase": "private-input",
+            "token": "private-token",
         },
     )
     sdk = AsyncMock()
@@ -89,5 +112,13 @@ async def test_never_requests_secrets_and_masks_nested_values(
         "tokens": "********",
         "inner": "********",
         "port": 42,
+        "passphrase": "********",
+        "token": "********",
     }
-    assert "private-child-value" not in str(result)
+    returned = result["blocks"][0]["schema"]
+    assert returned["properties"]["port"] == {"type": "integer"}
+    assert returned["required"] == ["port"]
+    assert returned["secret_fields"] == ["credentials.password", "tokens.*"]
+    assert "private-" not in str(result)
+    assert doc.block_schema is not None
+    assert "private-nested" in str(doc.block_schema.fields)
