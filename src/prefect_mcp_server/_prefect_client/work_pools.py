@@ -120,7 +120,7 @@ async def get_work_pools(
             )
 
             # Format the work pools
-            work_pool_list = []
+            work_pool_list: list[WorkPoolDetail] = []
             for work_pool in work_pools:
                 if detail:
                     # Full detail: fetch workers and queues per pool

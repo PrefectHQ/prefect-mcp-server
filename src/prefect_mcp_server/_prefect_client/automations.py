@@ -10,7 +10,10 @@ from typing_extensions import TypedDict
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
 from prefect_mcp_server._prefect_client.utils import is_detail_query
-from prefect_mcp_server.types import AutomationsResult
+from prefect_mcp_server.types import (
+    AutomationDetail,
+    AutomationsResult,
+)
 
 
 class _AnyOf(TypedDict):
@@ -124,10 +127,10 @@ async def get_automations(
             else:
                 automations = await _read_matches(client, names, enabled, limit)
 
-            automation_list = []
+            automation_list: list[AutomationDetail] = []
             for automation in automations[:limit]:
                 # Build automation dict - compact by default
-                auto: dict[str, Any] = {
+                auto: AutomationDetail = {
                     "id": str(automation.id),
                     "name": automation.name,
                     "description": automation.description,
