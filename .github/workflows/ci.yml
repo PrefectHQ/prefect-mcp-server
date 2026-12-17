@@ -9,6 +9,7 @@ on:
       - "tests/**"
       - "uv.lock"
       - "pyproject.toml"
+      - "packages/*/pyproject.toml"
       - ".github/workflows/ci.yml"
 
   pull_request:
@@ -18,6 +19,7 @@ on:
       - "tests/**"
       - "uv.lock"
       - "pyproject.toml"
+      - "packages/*/pyproject.toml"
       - ".github/workflows/ci.yml"
 
   workflow_dispatch:
@@ -32,7 +34,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.13"]
+        python-version: ["3.12", "3.13"]
       fail-fast: false
     timeout-minutes: 10
 
@@ -54,6 +56,21 @@ jobs:
       - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
         with:
           just-version: "1.59.0"
+
+      - name: Check locked Cloud entrypoint without development dependencies
+        if: matrix.python-version == '3.12'
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/prefect-mcp-hosted
+          PREFECT_MCP_CLOUD_ENABLED: "true"
+          PREFECT_MCP_CLOUD_ENVIRONMENT: local
+        run: |
+          uv lock --check
+          uv sync --frozen --no-dev --inexact
+          uv pip check --python "$UV_PROJECT_ENVIRONMENT/bin/python"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" - <<'PY'
+          from prefect_mcp_server.cloud import mcp
+          assert mcp.auth is not None
+          PY
 
       - name: Run tests
         run: just test
