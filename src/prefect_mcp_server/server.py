@@ -9,6 +9,7 @@ import prefect.main  # noqa: F401 - Import to resolve Pydantic forward reference
 from fastmcp import FastMCP
 from fastmcp.server import create_proxy
 from fastmcp.server.auth import AuthProvider
+from fastmcp.server.lifespan import lifespan
 from fastmcp.server.providers.proxy import ProxyClient
 from mcp.types import ToolAnnotations
 from prefect.client.base import ServerType, determine_server_type
@@ -798,17 +799,25 @@ def build_prefect_mcp_server(
     include_cloud_oauth_tools: bool = False,
 ) -> FastMCP:
     """Build a Prefect MCP server from shared tools and optional Cloud adapters."""
-    server = FastMCP(name, auth=auth_provider)
+    telemetry = ToolTelemetryMiddleware(frozenset())
+
+    @lifespan
+    async def register_metric_names(app: FastMCP):
+        # Snapshot local registrations after optional tools are selected. A remote
+        # proxy or a caller must never be able to introduce arbitrary labels.
+        names = frozenset(tool.name for tool in await app.local_provider.list_tools())
+        if include_docs_proxy:
+            names |= {"docs_search_prefect", "docs_get_release_notes"}
+        telemetry.names = names
+        yield {}
+
+    server = FastMCP(name, auth=auth_provider, lifespan=register_metric_names)
     server.custom_route(
         "/.well-known/openai-apps-challenge",
         methods=["GET"],
         include_in_schema=False,
     )(openai_apps_challenge)
-    known_tools = CORE_TOOLS + CLOUD_TOOLS + CLOUD_OAUTH_TOOLS + EXECUTION_PLAN_TOOLS
-    names = frozenset(tool.__name__ for tool in known_tools)
-    if include_docs_proxy:
-        names |= {"docs_search_prefect", "docs_get_release_notes"}
-    server.add_middleware(ToolTelemetryMiddleware(names))
+    server.add_middleware(telemetry)
     server.add_middleware(PrefectAuthMiddleware())
     server.add_middleware(
         FeatureFlagMiddleware(
