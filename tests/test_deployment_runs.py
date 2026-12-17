@@ -178,6 +178,7 @@ async def test_confirm_default_parameters_and_safe_result(cloud):
     assert cloud.posts[0]["parameters"] == {"region": "east", "count": 1}
     message = cloud.ctx.elicit.await_args.args[0]
     assert all(str(item) in message for item in (WORKSPACE, ACCOUNT, DEPLOYMENT))
+    assert "current at submission" in message
     assert "acme/prod" in message and "daily-export" in message
     assert '"count": 1' in message
     assert PRIVATE not in message and PRIVATE not in str(result)
@@ -251,13 +252,21 @@ async def test_past_schema_also_controls_what_can_be_copied(cloud):
     assert not cloud.posts
 
 
-async def test_nested_public_parameters_and_optional_scalar(cloud):
+async def test_nullable_list_and_nested_object_inputs(cloud):
     schema = cloud.deployment["parameter_openapi_schema"]
     schema["$defs"] = {
         "Batch": {"type": "object", "properties": {"count": {"type": "integer"}}}
     }
     schema["properties"].update(
-        batches={"type": "array", "items": {"$ref": "#/$defs/Batch"}},
+        batches={
+            "anyOf": [
+                {
+                    "type": "array",
+                    "items": {"oneOf": [{"$ref": "#/$defs/Batch"}, {"type": "null"}]},
+                },
+                {"type": "null"},
+            ]
+        },
         notes={"anyOf": [{"type": "string"}, {"type": "null"}]},
     )
     await run_deployment(
@@ -430,7 +439,7 @@ async def test_true_is_not_a_verified_echo_of_integer_one(cloud):
                 {"type": "object", "properties": {"entry": {"format": "password"}}},
             ]
         },
-        {"oneOf": [{"$ref": "#/$defs/Restricted"}]},
+        {"oneOf": [{"$ref": "#/$defs/Restricted"}, {"type": "null"}]},
         {"$ref": "#/$defs/Restricted"},
         {"$ref": "https://untrusted.invalid/schema"},
         {"$ref": "#/$defs/Missing"},

@@ -193,6 +193,11 @@ def _check_parameters(
             options = schema[key]
         if not isinstance(options, list) or not 1 <= len(options) <= 4:
             raise Rejected("rule", "unambiguous input schemas required")
+        # The null alternative cannot describe a supplied list or object.
+        if key in {"anyOf", "oneOf"} and value is not None:
+            options = [option for option in options if option != {"type": "null"}]
+            if not options:
+                raise Rejected("rule", "no matching input schema")
         for option in options:
             _check_parameters(value, option, root, depth + 1)
         return
