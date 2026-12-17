@@ -27,12 +27,11 @@ import pytest
 from dotenv import load_dotenv
 from prefect import get_client
 from prefect.client.orchestration import PrefectClient
-from prefect.settings import get_current_settings
-from prefect.testing.utilities import prefect_test_harness
 from pydantic import BaseModel
 from pydantic_ai import Agent
-from pydantic_ai.mcp import MCPServer, MCPServerStdio
+from pydantic_ai.mcp import MCPServer
 
+from evals._server import serve_prefect
 from evals._tools.spy import ToolCallSpy
 
 load_dotenv(".env.local")
@@ -147,18 +146,7 @@ def reset_tool_call_spy(tool_call_spy: ToolCallSpy) -> None:
 
 @pytest.fixture(scope="session")
 def prefect_mcp_server(tool_call_spy: ToolCallSpy) -> Generator[MCPServer, None, None]:
-    with prefect_test_harness():
-        api_url = get_current_settings().api.url
-        env = {}
-        if api_url:
-            env["PREFECT_API_URL"] = api_url
-        yield MCPServerStdio(
-            command="uv",
-            args=["run", "-m", "prefect_mcp_server"],
-            env=env,
-            process_tool_call=tool_call_spy,
-            max_retries=3,
-        )
+    yield from serve_prefect(tool_call_spy)
 
 
 @pytest.fixture
@@ -202,7 +190,10 @@ def reasoning_agent(prefect_mcp_server: MCPServer, reasoning_model: str) -> Agen
 
 
 @pytest.fixture
-async def prefect_client() -> AsyncGenerator[PrefectClient, None]:
+async def prefect_client(
+    prefect_mcp_server: MCPServer,
+) -> AsyncGenerator[PrefectClient, None]:
+    """Open the client after this scenario's harness has selected its API."""
     async with get_client() as client:
         yield client
 

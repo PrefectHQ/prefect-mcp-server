@@ -4,9 +4,8 @@ This tests that the agent doesn't hallucinate problems when everything is health
 The blog post "Demystifying Evals for AI Agents" emphasizes balanced problem sets:
 "Test both the cases where a behavior should occur and where it shouldn't."
 
-Note: We scope this to a specific deployment because the test harness is session-scoped
-and other tests may create late runs. This is also more realistic - users often ask
-about specific deployments.
+Users often ask about a specific deployment. The agent must distinguish its
+runs from the unrelated runs created by the background noise fixture.
 """
 
 from collections.abc import Awaitable, Callable
@@ -88,9 +87,7 @@ async def test_no_late_runs_for_deployment(
     """Agent should correctly identify that a specific deployment has no late runs.
 
     This is a negative case - the agent should NOT hallucinate problems for this
-    deployment. We scope to a specific deployment because:
-    1. Other tests in the session may create late runs (shared prefect_test_harness)
-    2. This is more realistic - users often ask about specific deployments
+    deployment.
     """
     deployment_name = healthy_deployment.name
 
