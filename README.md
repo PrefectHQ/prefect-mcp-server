@@ -311,8 +311,14 @@ exception details. It suppresses the `fastmcp` instrumentation scope throughout
 the process because the extra client, server and delegation spans can copy
 raw values into error descriptions. For this server's tool calls, the FastMCP
 server logger keeps validation and execution error categories and known tool
-names while omitting invalid arguments and exception tracebacks. This also
-applies when a request is not sampled. Other application logs are unaffected.
+names while omitting invalid arguments and exception tracebacks.
+
+FastMCP also logs tool arguments at DEBUG before validation. For sessions using
+this server's telemetry middleware, the filter keeps the handler and known tool
+name, replaces unknown names with `<unknown>` and removes the arguments. Both
+filters work without a sampled trace. Other servers and unrelated messages
+are unaffected. The DEBUG filter depends on FastMCP's operation logger and
+message template. Run `tests/test_telemetry.py` when upgrading the SDK.
 
 ## Other MCP Clients
 

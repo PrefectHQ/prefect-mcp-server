@@ -6,9 +6,11 @@ from contextvars import ContextVar
 
 import mcp.types as mt
 from fastmcp.exceptions import NotFoundError, ToolError, ValidationError
+from fastmcp.server.low_level import MiddlewareServerSession
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.types import ExceptionCallbackHelper
+from mcp.server.lowlevel.server import request_ctx
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import Span, StatusCode, get_current_span
 from pydantic import ValidationError as PydanticValidationError
@@ -16,6 +18,29 @@ from pydantic import ValidationError as PydanticValidationError
 # The FastMCP logger is process-wide, but calls belong to individual tasks.
 # None means the record came from outside this server's tool middleware.
 _current_tool: ContextVar[str | None] = ContextVar("prefect_mcp_tool", default=None)
+
+
+def _scrub_tool_arguments(record: logging.LogRecord) -> bool:
+    if record.levelno != logging.DEBUG or not isinstance(record.msg, str):
+        return True
+    # FastMCP logs the raw arguments before entering middleware. The SDK
+    # request already identifies the server, even if two share a name.
+    request = request_ctx.get(None)
+    if request is None or not isinstance(request.session, MiddlewareServerSession):
+        return True
+    server = request.session.fastmcp
+    if record.msg != f"[{server.name}] Handler called: call_tool %s with %s":
+        return True
+    for middleware in server.middleware:
+        if isinstance(middleware, ToolTelemetryMiddleware):
+            args = record.args
+            name = args[0] if isinstance(args, tuple) and args else None
+            if not isinstance(name, str) or name not in middleware.names:
+                name = "<unknown>"
+            record.msg = "[%s] Handler called: call_tool %s"
+            record.args = (server.name, name)
+            break
+    return True
 
 
 def _scrub_tool_errors(record: logging.LogRecord) -> bool:
@@ -71,6 +96,9 @@ class ToolTelemetryMiddleware(Middleware):
     def __init__(self, names: frozenset[str]):
         self.names = names
         logging.getLogger("fastmcp.server.server").addFilter(_scrub_tool_errors)
+        logging.getLogger("fastmcp.server.mixins.mcp_operations").addFilter(
+            _scrub_tool_arguments
+        )
 
     async def on_call_tool(
         self,
