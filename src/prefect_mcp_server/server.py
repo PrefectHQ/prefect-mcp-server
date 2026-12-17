@@ -804,7 +804,14 @@ def build_prefect_mcp_server(
         methods=["GET"],
         include_in_schema=False,
     )(openai_apps_challenge)
-    known_tools = CORE_TOOLS + CLOUD_TOOLS + CLOUD_OAUTH_TOOLS + EXECUTION_PLAN_TOOLS
+    known_tools = (
+        CORE_TOOLS
+        + CLOUD_TOOLS
+        + CLOUD_OAUTH_TOOLS
+        + EXECUTION_PLAN_TOOLS
+        + ADDITIONAL_READ_TOOLS
+        + ADDITIONAL_CLOUD_READ_TOOLS
+    )
     names = frozenset(tool.__name__ for tool in known_tools)
     if include_docs_proxy:
         names |= {"docs_search_prefect", "docs_get_release_notes"}
