@@ -171,6 +171,7 @@ async def get_flow_runs(
     filter: dict[str, Any] | None = None,
     limit: int = 50,
     workspace_id: UUID | None = None,
+    flow_filter: dict[str, Any] | None = None,
 ) -> FlowRunsResult:
     """Get flow runs with optional filters.
 
@@ -180,21 +181,29 @@ async def get_flow_runs(
     Args:
         filter: JSON-like dict that gets converted to FlowRunFilter
         limit: Maximum number of flow runs to return
+        flow_filter: JSON-like dict that gets converted to FlowFilter
     """
     detail = is_detail_query(filter)
 
     async with get_prefect_client(workspace_id=workspace_id) as client:
         try:
-            from prefect.client.schemas.filters import FlowRunFilter
+            from prefect.client.schemas.filters import FlowFilter, FlowRunFilter
 
             # Build filter from JSON if provided
             flow_run_filter = None
             if filter:
                 flow_run_filter = FlowRunFilter.model_validate(filter, extra="forbid")
 
+            flow_filter_model = (
+                FlowFilter.model_validate(flow_filter, extra="forbid")
+                if flow_filter
+                else None
+            )
+
             # Fetch flow runs
             flow_runs = await client.read_flow_runs(
                 flow_run_filter=flow_run_filter,
+                flow_filter=flow_filter_model,
                 limit=limit,
                 sort=FlowRunSort.START_TIME_DESC,
             )
@@ -202,6 +211,7 @@ async def get_flow_runs(
             if len(flow_runs) == limit:
                 extra = await client.read_flow_runs(
                     flow_run_filter=flow_run_filter,
+                    flow_filter=flow_filter_model,
                     limit=1,
                     offset=limit,
                     sort=FlowRunSort.START_TIME_DESC,
