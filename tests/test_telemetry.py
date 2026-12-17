@@ -1,23 +1,27 @@
 """Exercise the actual MCP instrumentation without exporting to a service."""
 
 import asyncio
+import logging
 import subprocess
 import sys
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import logfire
+import mcp.types as mt
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
+from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.testing import TestExporter
 from mcp.shared.exceptions import McpError
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.trace import StatusCode
+from opentelemetry.trace import INVALID_SPAN, StatusCode
 
 
-def test_mcp_telemetry(tmp_path: Path):
+def test_mcp_telemetry(tmp_path: Path, capfd: pytest.CaptureFixture[str]):
     # Both the MCP SDK hooks and OpenTelemetry provider are process-wide.
     # Start clean, with no developer credentials and no changes to other tests.
     subprocess.run(
@@ -32,6 +36,46 @@ def test_mcp_telemetry(tmp_path: Path):
         check=True,
         timeout=60,
     )
+    stderr = capfd.readouterr().err
+    assert "mcp-fixture-" not in stderr
+    assert "Invalid arguments" in stderr
+    assert "Error calling tool" in stderr
+
+
+async def test_unsampled_logs_are_scoped_to_the_call():
+    from prefect_mcp_server.telemetry import ToolTelemetryMiddleware
+
+    middleware = ToolTelemetryMiddleware(frozenset({"get_flows"}))
+    logger = logging.getLogger("fastmcp.server.server")
+    stream = StringIO()
+    handler = logging.StreamHandler(stream)
+    logger.addHandler(handler)
+
+    async def fail(context: MiddlewareContext[mt.CallToolRequestParams]) -> ToolResult:
+        logger.warning("Unrelated warning %s", "kept")
+        logger.warning("Invalid arguments for tool %r: %s", context.message.name, "raw")
+        raise asyncio.CancelledError
+
+    try:
+        with patch(
+            "prefect_mcp_server.telemetry.get_current_span", return_value=INVALID_SPAN
+        ):
+            for name in ("get_flows", "untrusted"):
+                with pytest.raises(asyncio.CancelledError):
+                    await middleware.on_call_tool(
+                        MiddlewareContext(message=mt.CallToolRequestParams(name=name)),
+                        fail,
+                    )
+        logger.warning("Invalid arguments for tool %r: %s", "other", "untouched")
+    finally:
+        logger.removeHandler(handler)
+    assert stream.getvalue().splitlines() == [
+        "Unrelated warning kept",
+        "Invalid arguments for tool 'get_flows'",
+        "Unrelated warning kept",
+        "Invalid arguments for tool '<unknown>'",
+        "Invalid arguments for tool 'other': untouched",
+    ]
 
 
 async def _exercise_server():
@@ -74,6 +118,7 @@ async def _exercise_server():
             output,
             ToolError("mcp-fixture-error"),
             ToolResult(content="mcp-fixture-result", is_error=True),
+            RuntimeError("mcp-fixture-unexpected"),
             asyncio.CancelledError("mcp-fixture-cancellation"),
         ],
     ):
@@ -90,6 +135,8 @@ async def _exercise_server():
             assert rejected.is_error and "mcp-fixture-error" in str(rejected.content)
             failed = await client.call_tool("get_flows", {}, raise_on_error=False)
             assert failed.is_error and "mcp-fixture-result" in str(failed.content)
+            unexpected = await client.call_tool("get_flows", {}, raise_on_error=False)
+            assert unexpected.is_error
             unknown = await client.call_tool("unknown_tool", {}, raise_on_error=False)
             assert unknown.is_error
             with pytest.raises(McpError):
@@ -127,6 +174,7 @@ async def _exercise_server():
     assert calls == [
         ("get_flows", None, StatusCode.OK),
         ("get_flows", "ValidationError", StatusCode.ERROR),
+        ("get_flows", "tool_error", StatusCode.ERROR),
         ("get_flows", "tool_error", StatusCode.ERROR),
         ("get_flows", "tool_error", StatusCode.ERROR),
         (None, "unknown_tool", StatusCode.ERROR),
