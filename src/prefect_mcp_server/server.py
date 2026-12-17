@@ -47,6 +47,10 @@ from prefect_mcp_server.types import (
     WorkspaceMembersResult,
 )
 
+# Tool arguments and output can contain private values under arbitrary field
+# names. Redact the whole payload while keeping the tool name and timing.
+MCP_SCRUBBING = logfire.ScrubbingOptions(extra_patterns=[r"^(?:request|response)$"])
+
 
 def _configure_logfire() -> None:
     sampling = logfire.SamplingOptions.level_or_duration(
@@ -61,6 +65,7 @@ def _configure_logfire() -> None:
         environment=settings.logfire.environment,
         token=settings.logfire.token,
         sampling=sampling,
+        scrubbing=MCP_SCRUBBING,
     )
     logfire.instrument_mcp()
 

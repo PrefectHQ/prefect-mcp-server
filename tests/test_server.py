@@ -45,6 +45,7 @@ def test_logfire_instruments_mcp_with_service_name(
             "environment": settings.logfire.environment,
             "token": settings.logfire.token,
             "sampling": sampling,
+            "scrubbing": server.MCP_SCRUBBING,
         }
     ]
     assert sampling_calls == [
