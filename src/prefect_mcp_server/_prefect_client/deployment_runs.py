@@ -5,7 +5,6 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -21,6 +20,7 @@ from pydantic import HttpUrl
 from prefect_mcp_server import cloud_oauth
 from prefect_mcp_server.writes import WriteResult
 
+SHORT_TEXT = re.compile(r"[A-Za-z0-9 ._:/+-]{0,160}")
 _RESOURCE = "https://prefect.fastmcp.app/mcp"
 _API = "https://api.prefect.cloud"
 _SCOPES = {"prefect-cloud:workspaces", "prefect-cloud:runs:write"}
@@ -42,6 +42,7 @@ class Grant:
     grant_id: UUID
     account: UUID
     workspace: UUID
+    workspace_label: str
     expires: int
 
     def client(self) -> httpx.AsyncClient:
@@ -139,6 +140,7 @@ async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
         grant_id,
         matches[0].account_id,
         workspace_id,
+        matches[0].display_name,
         verified.expires_at,
     )
 
@@ -146,9 +148,8 @@ async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
 @dataclass(frozen=True, repr=False)
 class Preview:
     deployment_id: UUID
+    name: str
     flow_id: UUID
-    version: UUID | None
-    updated: str
     parameters: str
 
 
@@ -210,16 +211,14 @@ def _check_parameters(
     elif isinstance(value, list):
         for item in value:
             _check_parameters(item, schema.get("items", {}), root, depth + 1)
-    elif isinstance(value, str) and not re.fullmatch(
-        r"[A-Za-z0-9 ._:/+-]{0,160}", value
-    ):
+    elif isinstance(value, str) and not SHORT_TEXT.fullmatch(value):
         raise Rejected("rule", "short literal text inputs only")
 
 
 async def _copied_inputs(
     client: httpx.AsyncClient,
     deployment_id: UUID,
-    version: UUID | None,
+    version: str | None,
     source_id: UUID,
     overrides: dict[str, Any],
 ) -> dict[str, Any]:
@@ -234,7 +233,7 @@ async def _copied_inputs(
     copied = {k: v for k, v in source["parameters"].items() if k not in overrides}
     # A past version could have marked a field sensitive even if today's
     # deployment no longer does. Require both schemas before showing it.
-    if copied and source.get("deployment_version_id") != str(version):
+    if copied and (not version or source.get("deployment_version_id") != version):
         if not source.get("deployment_version_id"):
             raise Rejected("rule", "verified source deployment version required")
         source_version = UUID(source["deployment_version_id"])
@@ -263,19 +262,16 @@ async def preview(
     deployment = response.raise_for_status().json()
     if UUID(deployment["id"]) != deployment_id or deployment.get("disabled"):
         raise Rejected("rule", "an enabled deployment in this workspace")
-    updated = deployment["updated"]
-    if (
-        not re.fullmatch(r"[0-9T:.+Z-]+", updated)
-        or datetime.fromisoformat(updated.replace("Z", "+00:00")).tzinfo is None
-    ):
-        raise Rejected("rule", "a deployment revision timestamp is required")
-    version = (
-        UUID(deployment["version_id"]) if deployment["version_id"] is not None else None
-    )
     parameters = dict(deployment["parameters"])
     if source_id is not None:
         parameters.update(
-            await _copied_inputs(client, deployment_id, version, source_id, overrides)
+            await _copied_inputs(
+                client,
+                deployment_id,
+                deployment.get("version_id"),
+                source_id,
+                overrides,
+            )
         )
     parameters.update(overrides)
     data = json.dumps(parameters, sort_keys=True, allow_nan=False)
@@ -286,9 +282,8 @@ async def preview(
         _check_parameters(json.loads(data), schema, schema)
     return Preview(
         deployment_id,
+        deployment["name"],
         UUID(deployment["flow_id"]),
-        version,
-        updated,
         data,
     )
 
@@ -309,7 +304,7 @@ def _validation_reason(response: httpx.Response, plan: Preview) -> str:
         if match and match[1] in json.loads(plan.parameters):
             return f"parameter validation requires {match[1]} to have type {match[2]}"
     if response.status_code == 409:
-        return "deployment changed, disabled or rejected during validation"
+        return "deployment disabled or rejected during validation"
     return "deployment parameter validation or configuration"
 
 
@@ -319,23 +314,19 @@ async def start(
     plan: Preview,
     operation: UUID,
 ) -> WriteResult:
-    # An operation keeps its key across retries, even after a bearer refresh.
-    # Changing parameters under a reused key must not create another run.
     if grant.expires <= time.time():
         raise Rejected("permission", "current individual Cloud session")
+    # A reconnect can change the grant for the same person and operation.
     identity = (
-        f"deployment-run:{grant.actor}:{grant.grant_id}:{grant.account}:"
+        f"deployment-run:{grant.actor}:{grant.account}:"
         f"{grant.workspace}:{plan.deployment_id}:{operation}"
     )
     key = hashlib.sha256(identity.encode()).hexdigest()
-    version_id = str(plan.version) if plan.version is not None else None
-    # Send the exact revision accepted by the person. Never retry without it.
     response = await client.post(
         f"deployments/{plan.deployment_id}/create_flow_run",
         json={
             "parameters": json.loads(plan.parameters),
             "idempotency_key": key,
-            "expected_deployment": {"updated": plan.updated, "version_id": version_id},
         },
     )
     if response.status_code == 403:
@@ -345,7 +336,6 @@ async def start(
     run = response.raise_for_status().json()
     if (
         run.get("deployment_id") != str(plan.deployment_id)
-        or run["deployment_version_id"] != version_id
         or run.get("flow_id") != str(plan.flow_id)
         or run.get("idempotency_key") != key
         # JSON distinguishes true and 1, unlike Python dictionary equality.

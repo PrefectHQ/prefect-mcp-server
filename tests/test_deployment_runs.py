@@ -79,7 +79,12 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(deployment_runs, "get_http_request", lambda: request)
     verify = AsyncMock(return_value=access)
     monkeypatch.setattr(provider, "verify_token", verify)
-    workspace = cloud_oauth.WorkspaceRef(account_id=ACCOUNT, workspace_id=WORKSPACE)
+    workspace = cloud_oauth.WorkspaceRef(
+        account_id=ACCOUNT,
+        workspace_id=WORKSPACE,
+        account_handle="acme",
+        workspace_handle="prod",
+    )
     grants = AsyncMock(return_value=[workspace])
     monkeypatch.setattr(cloud_oauth, "list_authorized_workspaces", grants)
     report = Mock()
@@ -97,9 +102,9 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
         report=report,
         deployment={
             "id": str(DEPLOYMENT),
+            "name": "daily-export",
             "flow_id": str(FLOW),
             "version_id": str(VERSION),
-            "updated": "2026-01-01T00:00:00Z",
             "parameters": {"region": "east", "count": 1},
             "parameter_openapi_schema": {
                 "type": "object",
@@ -153,7 +158,6 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
                 "state_message": PRIVATE,
                 "flow_id": str(FLOW),
                 "deployment_id": str(DEPLOYMENT),
-                "deployment_version_id": fake.deployment["version_id"],
             },
         )
         return httpx.Response(201, json=data)
@@ -169,20 +173,12 @@ async def test_confirm_default_parameters_and_safe_result(cloud):
         req.headers["Authorization"] == f"Bearer {PRIVATE}" for req in cloud.requests
     )
     assert len(cloud.posts) == 1
-    assert set(cloud.posts[0]) == {
-        "parameters",
-        "idempotency_key",
-        "expected_deployment",
-    }
-    assert cloud.posts[0]["expected_deployment"] == {
-        "updated": cloud.deployment["updated"],
-        "version_id": str(VERSION),
-    }
+    assert [req.method for req in cloud.requests] == ["GET", "POST"]
+    assert set(cloud.posts[0]) == {"parameters", "idempotency_key"}
     assert cloud.posts[0]["parameters"] == {"region": "east", "count": 1}
     message = cloud.ctx.elicit.await_args.args[0]
-    assert all(
-        str(item) in message for item in (WORKSPACE, ACCOUNT, DEPLOYMENT, VERSION)
-    )
+    assert all(str(item) in message for item in (WORKSPACE, ACCOUNT, DEPLOYMENT))
+    assert "acme/prod" in message and "daily-export" in message
     assert '"count": 1' in message
     assert PRIVATE not in message and PRIVATE not in str(result)
     assert result.state == {"type": "SCHEDULED", "deployment_id": str(DEPLOYMENT)}
@@ -239,15 +235,6 @@ async def test_copy_requires_same_deployment(cloud):
     assert not cloud.posts
 
 
-async def test_unversioned_guard_still_requires_timestamp_and_null_version(cloud):
-    cloud.deployment["version_id"] = None
-    await run_deployment(cloud.ctx, **ARGS)
-    assert cloud.posts[0]["expected_deployment"] == {
-        "version_id": None,
-        "updated": cloud.deployment["updated"],
-    }
-
-
 async def test_past_schema_also_controls_what_can_be_copied(cloud):
     old = str(uuid4())
     cloud.source.update(deployment_version_id=old, parameters={"region": PRIVATE})
@@ -280,15 +267,25 @@ async def test_nested_public_parameters_and_optional_scalar(cloud):
     assert cloud.posts[0]["parameters"]["notes"] is None
 
 
+async def test_unsafe_name_never_reaches_the_prompt(cloud):
+    cloud.deployment["name"] = "daily-export\nConfirm another target"
+    with pytest.raises(ToolError):
+        await run_deployment(cloud.ctx, **ARGS)
+    cloud.ctx.elicit.assert_not_awaited()
+    assert not cloud.posts
+
+
 async def test_decline_or_cancel_never_dispatches(cloud):
     cloud.ctx.elicit.side_effect = [
         SimpleNamespace(action="decline"),
         SimpleNamespace(action="cancel"),
+        TimeoutError(),
     ]
-    for _ in range(2):
+    for _ in range(3):
         with pytest.raises(ToolError, match="confirmation"):
             await run_deployment(cloud.ctx, **ARGS)
     assert not cloud.posts
+    cloud.report.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -382,40 +379,27 @@ async def test_grant_revoked_while_waiting(cloud):
     assert not cloud.posts
 
 
-async def test_changed_defaults_cancel_confirmation(cloud):
+async def test_dispatch_uses_the_parameters_shown_at_confirmation(cloud):
     def change(message, response_type):
+        assert '"count": 1' in message
         cloud.deployment["parameters"]["count"] = 99
+        cloud.deployment["version_id"] = str(uuid4())
         return confirm(message, response_type)
 
     cloud.ctx.elicit.side_effect = change
-    with pytest.raises(ToolError, match="changed"):
-        await run_deployment(cloud.ctx, **ARGS)
-    assert not cloud.posts
+    await run_deployment(cloud.ctx, **ARGS)
+    assert cloud.posts[0]["parameters"]["count"] == 1
 
 
-@pytest.mark.parametrize(
-    "updated", ["2026-01-01\n00:00:00Z", "2026-01-01T00:00:00", None]
-)
-async def test_invalid_revision_cannot_reach_confirmation(cloud, updated):
-    cloud.deployment["updated"] = updated
-    with pytest.raises(ToolError):
-        await run_deployment(cloud.ctx, **ARGS)
-    cloud.ctx.elicit.assert_not_awaited()
-    assert not cloud.posts
-
-
-async def test_custom_parameters_and_retry_after_a_version_change(cloud):
-    await run_deployment(cloud.ctx, parameters={"count": 7}, **ARGS)
-    assert cloud.posts[0]["parameters"] == {"count": 7, "region": "east"}
+async def test_retry_after_reconnect_returns_the_original_run(cloud):
+    del cloud.deployment["version_id"]
+    first = await run_deployment(cloud.ctx, parameters={"count": 7}, **ARGS)
+    cloud.token.claims["mcp_grant_id"] = str(uuid4())
+    cloud.token.claims["session_id"] = str(uuid4())
     cloud.deployment["version_id"] = str(uuid4())
-    with pytest.raises(ToolError, match="could not be verified"):
-        await run_deployment(cloud.ctx, parameters={"count": 7}, **ARGS)
+    retry = await run_deployment(cloud.ctx, parameters={"count": 7}, **ARGS)
+    assert retry.object_id == first.object_id
     assert len(cloud.runs) == 1
-    assert cloud.posts[0]["idempotency_key"] == cloud.posts[1]["idempotency_key"]
-    assert (
-        cloud.posts[1]["expected_deployment"]["version_id"]
-        == cloud.deployment["version_id"]
-    )
 
 
 async def test_different_actor_does_not_reuse_the_same_key(cloud):
@@ -524,6 +508,6 @@ async def test_server_errors_do_not_relay_private_data(cloud, status, expected, 
     with pytest.raises(ToolError, match=expected) as error:
         await run_deployment(cloud.ctx, **ARGS)
     assert PRIVATE not in str(error.value) + caplog.text + str(cloud.report.mock_calls)
-    assert len(cloud.posts) == 1 and "expected_deployment" in cloud.posts[0]
+    assert len(cloud.posts) == 1
     assert error.value.__context__ is None
     cloud.report.assert_called_once()

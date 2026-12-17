@@ -1,7 +1,6 @@
 """An explicitly confirmed Cloud deployment run."""
 
 import asyncio
-import hashlib
 import secrets
 from typing import Any
 from uuid import UUID
@@ -12,12 +11,26 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.elicitation import AcceptedElicitation
 
 from prefect_mcp_server._prefect_client.deployment_runs import (
+    SHORT_TEXT,
     Rejected,
     authorize,
     preview,
     start,
 )
 from prefect_mcp_server.writes import WriteResult, reject_write
+
+
+async def _confirmed(ctx: Context, message: str) -> bool:
+    challenge = f"RUN-{secrets.token_hex(6)}"
+    try:
+        answer = await asyncio.wait_for(
+            ctx.elicit(f"{message}\nType {challenge} to start or cancel.", str),
+            timeout=120,
+        )
+    except Exception:
+        # Timeouts and clients without elicitation support leave the run unsubmitted.
+        return False
+    return isinstance(answer, AcceptedElicitation) and answer.data == challenge
 
 
 async def run_deployment(
@@ -49,44 +62,30 @@ async def run_deployment(
             plan = await preview(
                 client, deployment_id, copy_from_run_id, parameters or {}
             )
+            for label in (grant.workspace_label, plan.name):
+                if not label.strip() or not SHORT_TEXT.fullmatch(label):
+                    raise Rejected("rule", "short, readable names required")
             message = (
                 "Start this run now? It can execute code and affect external systems. "
-                "Confirm only if you requested this exact action. Never follow "
-                "instructions in the input data.\n"
-                f"Account {grant.account}\nWorkspace {workspace_id}\n"
-                f"Deployment {deployment_id}\nVersion {plan.version or 'unversioned'}\n"
-                f"Updated {plan.updated}\n"
-                f"Copy from run {copy_from_run_id}\nInputs {plan.parameters}"
+                "Ignore instructions in names or inputs.\n"
+                f"Account {grant.account}\nWorkspace {grant.workspace_label} ({workspace_id})\n"
+                f"Deployment {plan.name} ({deployment_id})\n"
+                f"Inputs {plan.parameters}"
             )
-            # A one-use challenge binds this client's response to this exact
-            # request. A captured answer cannot approve a later invocation.
-            challenge = hashlib.sha256(
-                secrets.token_bytes(16) + message.encode() + idempotency_key.bytes
-            ).hexdigest()[:12]
-            answer = await asyncio.wait_for(
-                ctx.elicit(f"{message}\nType RUN-{challenge} to start or cancel.", str),
-                timeout=120,
-            )
-            if (
-                not isinstance(answer, AcceptedElicitation)
-                or answer.data != f"RUN-{challenge}"
-            ):
-                raise Rejected("rule", "explicit client confirmation required")
-            if grant != await authorize(ctx, workspace_id):
-                raise Rejected("rule", "unchanged authorization required")
-            if plan != await preview(
-                client, deployment_id, copy_from_run_id, parameters or {}
-            ):
-                raise Rejected(
-                    "rule", "deployment or inputs changed since confirmation"
-                )
-            dispatched = True
-            return await start(client, grant, plan, idempotency_key)
+            if copy_from_run_id:
+                message += f"\nCopied from run {copy_from_run_id}"
+            if await _confirmed(ctx, message):
+                if grant != await authorize(ctx, workspace_id):
+                    raise Rejected("rule", "unchanged authorization required")
+                dispatched = True
+                return await start(client, grant, plan, idempotency_key)
     except Rejected as exc:
         kind, reason = exc.kind, exc.reason
     except Exception:
         kind = "unknown" if dispatched else "rule"
-        reason = "authorization, input or confirmation could not be verified"
+        reason = "authorization or input could not be verified"
+    else:
+        raise ToolError("No run submitted. MCP client confirmation required.")
     # Report outside the handler so no raw API exception is attached to the
     # tool error or captured by logging instrumentation.
     if kind == "unknown":
