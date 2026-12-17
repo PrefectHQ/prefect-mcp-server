@@ -22,6 +22,7 @@ def test_logfire_instruments_mcp_with_service_name(
 ) -> None:
     configure_calls = []
     instrument_calls = []
+    suppressed_scopes = []
     sampling = object()
     sampling_calls = []
     monkeypatch.setattr(
@@ -35,9 +36,12 @@ def test_logfire_instruments_mcp_with_service_name(
     monkeypatch.setattr(
         server.logfire, "instrument_mcp", lambda: instrument_calls.append(True)
     )
+    monkeypatch.setattr(server.logfire, "suppress_scopes", suppressed_scopes.append)
 
     server._configure_logfire()
 
+    advanced = configure_calls[0].pop("advanced")
+    assert advanced.exception_callback is server.scrub_mcp_exception
     assert configure_calls == [
         {
             "service_name": settings.logfire.service_name,
@@ -56,6 +60,7 @@ def test_logfire_instruments_mcp_with_service_name(
             "background_rate": settings.logfire.sampling_background_rate,
         }
     ]
+    assert suppressed_scopes == ["fastmcp"]
     assert instrument_calls == [True]
 
 
