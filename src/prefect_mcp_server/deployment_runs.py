@@ -21,16 +21,21 @@ from prefect_mcp_server.writes import WriteResult, reject_write
 
 
 async def _confirmed(ctx: Context, message: str) -> bool:
-    challenge = f"RUN-{secrets.token_hex(6)}"
+    # Elicitation IDs can repeat after reconnecting. Bind Yes to this prompt.
+    approval = secrets.token_hex(16)
     try:
         answer = await asyncio.wait_for(
-            ctx.elicit(f"{message}\nType {challenge} to start or cancel.", str),
+            ctx.elicit(
+                message,
+                {"no": {"title": "No"}, approval: {"title": "Yes, start run"}},
+                response_title="Start this deployment run?",
+            ),
             timeout=120,
         )
     except Exception:
         # Timeouts and clients without elicitation support leave the run unsubmitted.
         return False
-    return isinstance(answer, AcceptedElicitation) and answer.data == challenge
+    return isinstance(answer, AcceptedElicitation) and answer.data == approval
 
 
 async def run_deployment(

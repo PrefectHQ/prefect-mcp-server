@@ -1,7 +1,6 @@
 """Exercise the unregistered write with fake signed claims and a local transport."""
 
 import json
-import re
 import time
 from types import MethodType, SimpleNamespace
 from typing import Any
@@ -10,7 +9,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastmcp import Context
+from fastmcp import Client, Context, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken
 from fastmcp.server.elicitation import AcceptedElicitation
@@ -33,11 +32,10 @@ PRIVATE = "synthetic-private-value"
 BASE = f"https://api.prefect.cloud/api/accounts/{ACCOUNT}/workspaces/{WORKSPACE}"
 
 
-def confirm(message, response_type):
-    assert response_type is str
-    challenge = re.search(r"RUN-[0-9a-f]{12}", message)
-    assert challenge
-    return AcceptedElicitation(data=challenge[0])
+def confirm(message, response_type, *, response_title):
+    no, yes = response_type
+    assert no == "no" and response_type[yes]["title"] == "Yes, start run"
+    return AcceptedElicitation(data=yes)
 
 
 @pytest.fixture
@@ -208,11 +206,15 @@ async def test_copy_overrides_and_retry(cloud):
 async def test_native_confirmation_is_bound_to_the_active_request(cloud):
     async def answer(*, message, requestedSchema, related_request_id):
         assert related_request_id == "request-1"
-        assert requestedSchema["properties"]["value"]["type"] == "string"
+        field = requestedSchema["properties"]["value"]
+        assert field["title"] == "Start this deployment run?"
+        assert "default" not in field
+        no, yes = field["oneOf"]
+        assert no == {"const": "no", "title": "No"}
+        assert yes["title"] == "Yes, start run"
+        assert yes["const"] not in message
         assert not cloud.posts
-        return ElicitResult(
-            action="accept", content={"value": confirm(message, str).data}
-        )
+        return ElicitResult(action="accept", content={"value": yes["const"]})
 
     cloud.ctx.elicit = MethodType(Context.elicit, cloud.ctx)
     cloud.ctx.session = SimpleNamespace(elicit=answer)
@@ -363,7 +365,7 @@ async def test_rejects_untrusted_or_incomplete_authorization(cloud, mode):
     cloud.ctx.elicit.assert_not_awaited()
 
 
-@pytest.mark.parametrize("answer", [True, "yes", "RUN-000000000000", None])
+@pytest.mark.parametrize("answer", [True, "yes", "no", "Yes, start run", None])
 async def test_explicit_client_confirmation_required(cloud, answer):
     cloud.ctx.elicit.side_effect = None
     cloud.ctx.elicit.return_value = AcceptedElicitation(data=answer)
@@ -372,12 +374,27 @@ async def test_explicit_client_confirmation_required(cloud, answer):
     assert not cloud.posts
 
 
-async def test_cannot_replay_confirmation(cloud):
-    await run_deployment(cloud.ctx, **ARGS)
-    cloud.ctx.elicit.side_effect = None
-    cloud.ctx.elicit.return_value = confirm(*cloud.ctx.elicit.await_args.args)
-    with pytest.raises(ToolError, match="confirmation"):
-        await run_deployment(cloud.ctx, **ARGS)
+async def test_cannot_replay_confirmation_after_reconnect(cloud):
+    app = FastMCP()
+    approvals = []
+
+    @app.tool
+    async def launch(ctx: Context):
+        cloud.ctx.elicit = ctx.elicit
+        return await run_deployment(cloud.ctx, **ARGS)
+
+    async def repeat_first_answer(message, response_type, params, context):
+        approvals.append(
+            params.requestedSchema["properties"]["value"]["oneOf"][1]["const"]
+        )
+        return {"value": approvals[0]}
+
+    async with Client(app, elicitation_handler=repeat_first_answer) as client:
+        await client.call_tool("launch", {})
+    async with Client(app, elicitation_handler=repeat_first_answer) as client:
+        replay = await client.call_tool("launch", {}, raise_on_error=False)
+    assert replay.is_error
+    assert len(approvals) == 2 and approvals[0] != approvals[1]
     assert len(cloud.posts) == 1
 
 
@@ -389,11 +406,11 @@ async def test_grant_revoked_while_waiting(cloud):
 
 
 async def test_dispatch_uses_the_parameters_shown_at_confirmation(cloud):
-    def change(message, response_type):
+    def change(message, response_type, *, response_title):
         assert '"count": 1' in message
         cloud.deployment["parameters"]["count"] = 99
         cloud.deployment["version_id"] = str(uuid4())
-        return confirm(message, response_type)
+        return confirm(message, response_type, response_title=response_title)
 
     cloud.ctx.elicit.side_effect = change
     await run_deployment(cloud.ctx, **ARGS)
