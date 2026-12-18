@@ -5,7 +5,7 @@ import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -39,7 +39,7 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(cloud_oauth, "settings", settings)
     provider = cloud_oauth.build_auth_provider(require_enabled=True)
     expires = int(time.time()) + 300
-    scopes = ["prefect-cloud:workspaces", "prefect-cloud:runs:write"]
+    scopes = ["prefect-cloud:workspaces", "prefect-cloud:workspaces:write"]
     access = AccessToken(
         token=PRIVATE,
         client_id="example",
@@ -197,7 +197,7 @@ async def test_harness_can_invoke_write_without_elicitation(cloud):
         [tool] = await client.list_tools()
         assert tool.annotations and tool.annotations.readOnlyHint is False
         assert tool.annotations.openWorldHint and tool.annotations.destructiveHint
-        assert tool.annotations.idempotentHint
+        assert tool.annotations.idempotentHint is False
         assert not cloud.requests
         result = await client.call_tool(
             "run_deployment", {key: str(value) for key, value in ARGS.items()}
@@ -346,7 +346,7 @@ async def test_rejects_untrusted_or_incomplete_authorization(cloud, mode):
 async def test_read_only_session_requires_reconnect_before_any_request(cloud):
     cloud.token.scopes = ["prefect-cloud:workspaces"]
     cloud.token.claims["scope"] = "prefect-cloud:workspaces"
-    with pytest.raises(ToolError, match=r"prefect-cloud:runs:write.*Reconnect"):
+    with pytest.raises(ToolError, match=r"prefect-cloud:workspaces:write.*Reconnect"):
         await run_deployment(cloud.ctx, **ARGS)
     cloud.grants.assert_not_awaited()
     assert not cloud.requests
@@ -442,7 +442,8 @@ async def test_reports_parameter_type_without_quoting_private_value(cloud, caplo
     [
         {"nested": [{"password": PRIVATE}]},
         {"value": {"__prefect_kind": "jinja", "template": PRIVATE}},
-        {"unsafe": "\ninvalid literal"},
+        {"unsafe": "{{ secrets.value }}"},
+        {"API Key": PRIVATE},
     ],
 )
 async def test_rejects_sensitive_or_dynamic_parameters(cloud, parameters):
@@ -469,3 +470,61 @@ async def test_server_errors_do_not_relay_private_data(cloud, status, expected, 
     assert len(cloud.posts) == 1
     assert error.value.__context__ is None
     cloud.report.assert_called_once()
+
+
+async def test_new_key_for_each_call_without_explicit_key(cloud):
+    first = await run_deployment(cloud.ctx, WORKSPACE, DEPLOYMENT)
+    second = await run_deployment(cloud.ctx, WORKSPACE, DEPLOYMENT)
+    assert first.object_id != second.object_id
+
+
+async def test_generated_retry_key_recovers_ambiguous_result(cloud):
+    cloud.response = httpx.Response(500, json={"detail": PRIVATE})
+    with pytest.raises(ToolError) as error:
+        await run_deployment(cloud.ctx, WORKSPACE, DEPLOYMENT)
+    assert PRIVATE not in str(error.value)
+    retry = UUID(str(error.value).split("idempotency_key=")[1].split()[0])
+    cloud.response = None
+    await run_deployment(cloud.ctx, WORKSPACE, DEPLOYMENT, idempotency_key=retry)
+    assert cloud.posts[0] == cloud.posts[1]
+
+
+async def test_service_account_requires_signed_client_credentials(cloud):
+    del cloud.token.claims["session_id"]
+    cloud.token.claims["grant_type"] = "client_credentials"
+    await run_deployment(cloud.ctx, **ARGS)
+    assert len(cloud.posts) == 1
+
+
+async def test_read_only_service_account_requires_new_token(cloud):
+    del cloud.token.claims["session_id"]
+    cloud.token.claims.update(
+        grant_type="client_credentials", scope="prefect-cloud:workspaces"
+    )
+    cloud.token.scopes = ["prefect-cloud:workspaces"]
+    with pytest.raises(ToolError, match="new service account token"):
+        await run_deployment(cloud.ctx, **ARGS)
+    assert not cloud.requests
+
+
+async def test_cloud_validates_literal_inputs_without_ascii_or_length_limits(cloud):
+    supplied = {
+        "地域": "café ナビ 🛶\n" * 100,
+        "region": "https://example.org/?a=b&c=d",
+    }
+    cloud.deployment["parameter_openapi_schema"]["properties"]["region"] = {
+        "format": "uri",
+        "maxLength": 10,
+        "x-custom": True,
+    }
+    await run_deployment(cloud.ctx, parameters=supplied, **ARGS)
+    for key, value in supplied.items():
+        assert cloud.posts[0]["parameters"][key] == value
+
+
+async def test_copy_requires_privacy_information_for_source_fields(cloud):
+    cloud.source["parameters"]["unknown"] = PRIVATE
+    with pytest.raises(ToolError, match="verified schema") as error:
+        await run_deployment(cloud.ctx, copy_from_run_id=SOURCE, **ARGS)
+    assert PRIVATE not in str(error.value)
+    assert not cloud.posts

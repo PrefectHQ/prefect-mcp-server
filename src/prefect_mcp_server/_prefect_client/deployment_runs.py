@@ -20,10 +20,9 @@ from pydantic import HttpUrl
 from prefect_mcp_server import cloud_oauth
 from prefect_mcp_server.writes import WriteResult
 
-_SHORT_TEXT = re.compile(r"[A-Za-z0-9 ._:/+-]{0,160}")
 _RESOURCE = "https://prefect.fastmcp.app/mcp"
 _API = "https://api.prefect.cloud"
-_SCOPES = {"prefect-cloud:workspaces", "prefect-cloud:runs:write"}
+_SCOPES = {"prefect-cloud:workspaces", "prefect-cloud:workspaces:write"}
 
 
 class Rejected(Exception):
@@ -38,7 +37,7 @@ class Rejected(Exception):
 class Grant:
     token: str
     actor: UUID
-    session: UUID
+    session: UUID | None
     grant_id: UUID
     account: UUID
     workspace: UUID
@@ -101,38 +100,40 @@ async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
     ):
         raise Rejected("permission", "verified Cloud access token")
     claims = verified.claims
+    service = claims.get("grant_type") == "client_credentials"
     if (
         claims.get("iss") != _API
         or claims.get("aud") != _RESOURCE
         or not verified.expires_at
         or verified.expires_at <= time.time()
         or claims.get("exp") != verified.expires_at
-        or not claims.get("session_id")
+        or (service and "session_id" in claims)
+        or (not service and not claims.get("session_id"))
         or not claims.get("actor_id")
         or not claims.get("mcp_grant_id")
-        or claims.get("grant_type") == "client_credentials"
-        or claims.get("service_account_id")
+        or "service_account_id" in claims
     ):
-        raise Rejected("permission", "current individual Cloud session")
+        raise Rejected("permission", "current Cloud authorization")
     claimed_scopes = set(claims.get("scope", "").split())
     if set(verified.scopes) == claimed_scopes == {"prefect-cloud:workspaces"}:
-        raise Rejected(
-            "permission",
-            "prefect-cloud:runs:write. Reconnect to Prefect Cloud in your MCP "
-            "client and allow it to start deployment runs.",
+        action = (
+            "Request a new service account token with workspace write access."
+            if service
+            else "Reconnect to Prefect Cloud and allow workspace writes."
         )
+        raise Rejected("permission", f"prefect-cloud:workspaces:write. {action}")
     if not _SCOPES.issubset(verified.scopes) or not _SCOPES.issubset(claimed_scopes):
         raise Rejected(
-            "permission", "prefect-cloud:workspaces and prefect-cloud:runs:write"
+            "permission", "prefect-cloud:workspaces and prefect-cloud:workspaces:write"
         )
     ids = claims.get("mcp_workspace_ids")
     if not isinstance(ids, list) or str(workspace_id) not in ids:
         raise Rejected("permission", "workspace in token scope")
     actor = UUID(claims["actor_id"])
-    session = UUID(claims["session_id"])
+    session = None if service else UUID(claims["session_id"])
     grant_id = UUID(claims["mcp_grant_id"])
-    if not all(value.int for value in (actor, session, grant_id)):
-        raise Rejected("permission", "current individual Cloud session")
+    if not actor.int or not grant_id.int or (session is not None and not session.int):
+        raise Rejected("permission", "current Cloud authorization")
     workspaces = await cloud_oauth.list_authorized_workspaces(bearer)
     matches = [w for w in workspaces if w.workspace_id == workspace_id]
     if len(matches) != 1:
@@ -155,71 +156,63 @@ class PreparedRun:
     parameters: str
 
 
-_SCHEMA_KEYS = frozenset(
-    "type title description position default examples example enum const required "
-    "minLength maxLength minimum maximum exclusiveMinimum exclusiveMaximum multipleOf "
-    "minItems maxItems uniqueItems minProperties maxProperties pattern format nullable "
-    "properties items additionalProperties $defs definitions $ref anyOf allOf oneOf".split()
+_SENSITIVE = re.compile(
+    r"secret|password|token|credential|(?:api|private|access)[ _-]?key|authorization",
+    re.IGNORECASE,
 )
 
 
-def _check_parameters(
-    value: Any, schema: dict[str, Any], root: dict[str, Any], depth: int = 0
-) -> None:
-    """Check every possible branch before submitting literal parameters."""
+def _check_parameters(value: Any, schema: dict[str, Any], root: dict[str, Any]) -> None:
+    """Screen literals for private and dynamic inputs. Cloud validates the schema."""
     if (
-        depth > 8
-        or not isinstance(schema, dict)
-        or not schema
-        or schema.keys() - _SCHEMA_KEYS
-        or schema.get("format") not in {None, "date", "date-time", "time", "uuid"}
+        schema.get("writeOnly")
+        or schema.get("sensitive")
+        or schema.get("x-sensitive")
+        or schema.get("secret")
+        or _SENSITIVE.search(str(schema.get("format", "")))
+        or schema.keys()
+        & {
+            "if",
+            "then",
+            "else",
+            "patternProperties",
+            "$dynamicRef",
+            "prefixItems",
+            "dependentSchemas",
+        }
     ):
-        raise Rejected("rule", "no sensitive or unsupported input schemas")
-    combinators = schema.keys() & {"$ref", "anyOf", "oneOf", "allOf"}
-    if combinators:
-        if len(combinators) != 1 or schema.keys() & {
-            "properties",
-            "items",
-            "additionalProperties",
-        }:
-            raise Rejected("rule", "unambiguous input schemas required")
-        key = next(iter(combinators))
-        if key == "$ref":
-            match = re.fullmatch(
-                r"#/(definitions|\$defs)/([A-Za-z0-9_.-]+)", schema[key]
-            )
-            if not match:
-                raise Rejected("rule", "only local input schemas supported")
-            options = [root[match[1]][match[2]]]
-        else:
-            options = schema[key]
-        if not isinstance(options, list) or not 1 <= len(options) <= 4:
-            raise Rejected("rule", "unambiguous input schemas required")
-        # The null alternative cannot describe a supplied list or object.
-        if key in {"anyOf", "oneOf"} and value is not None:
-            options = [option for option in options if option != {"type": "null"}]
-            if not options:
-                raise Rejected("rule", "no matching input schema")
-        for option in options:
-            _check_parameters(value, option, root, depth + 1)
-        return
+        raise Rejected("rule", "no sensitive or dynamic run inputs")
+    if "$ref" in schema:
+        match = re.fullmatch(r"#/(definitions|\$defs)/([^/]+)", schema["$ref"])
+        if not match:
+            raise Rejected("rule", "only local input schemas supported")
+        _check_parameters(value, root[match[1]][match[2]], root)
+    for keyword in ("anyOf", "oneOf", "allOf"):
+        for option in schema.get(keyword, []):
+            _check_parameters(value, option, root)
     if isinstance(value, dict):
         for key, item in value.items():
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", key) or re.search(
-                r"secret|password|token|credential|(?:api|private|access)[_-]?key|authorization",
-                key,
-                re.IGNORECASE,
-            ):
+            if _SENSITIVE.search(key) or key in {
+                "__prefect_kind",
+                "$ref",
+                "$schema",
+                "$block_document_id",
+            }:
                 raise Rejected("rule", "no sensitive or dynamic run inputs")
             child = schema.get("properties", {}).get(
                 key, schema.get("additionalProperties")
             )
-            _check_parameters(item, child, root, depth + 1)
+            _check_parameters(item, child if isinstance(child, dict) else {}, root)
     elif isinstance(value, list):
         for item in value:
-            _check_parameters(item, schema.get("items", {}), root, depth + 1)
-    elif isinstance(value, str) and not _SHORT_TEXT.fullmatch(value):
-        raise Rejected("rule", "short literal text inputs only")
+            _check_parameters(item, schema.get("items", {}), root)
+    elif isinstance(value, str) and ("{{" in value or "{%" in value):
+        raise Rejected("rule", "no dynamic run inputs")
+
+
+def _check_copied_fields(copied: dict[str, Any], schema: dict[str, Any]) -> None:
+    if any(not schema.get("properties", {}).get(key) for key in copied):
+        raise Rejected("rule", "verified schema required for copied fields")
 
 
 async def _copied_inputs(
@@ -253,6 +246,7 @@ async def _copied_inputs(
         ):
             raise Rejected("rule", "verified source deployment version required")
         schema = previous["parameter_openapi_schema"]
+        _check_copied_fields(copied, schema)
         _check_parameters(copied, schema, schema)
     return copied
 
@@ -269,22 +263,22 @@ async def prepare_run(
     deployment = response.raise_for_status().json()
     if UUID(deployment["id"]) != deployment_id or deployment.get("disabled"):
         raise Rejected("rule", "an enabled deployment in this workspace")
+    schema = deployment.get("parameter_openapi_schema") or {}
     parameters = dict(deployment["parameters"])
     if source_id is not None:
-        parameters.update(
-            await _copied_inputs(
-                client,
-                deployment_id,
-                deployment.get("version_id"),
-                source_id,
-                overrides,
-            )
+        copied = await _copied_inputs(
+            client,
+            deployment_id,
+            deployment.get("version_id"),
+            source_id,
+            overrides,
         )
+        _check_copied_fields(copied, schema)
+        parameters.update(copied)
     parameters.update(overrides)
     data = json.dumps(parameters, sort_keys=True, allow_nan=False)
-    schema = deployment.get("parameter_openapi_schema") or {}
     if parameters:
-        _check_parameters(json.loads(data), schema, schema)
+        _check_parameters(parameters, schema, schema)
     return PreparedRun(
         deployment_id,
         UUID(deployment["flow_id"]),
@@ -319,7 +313,7 @@ async def start(
     operation: UUID,
 ) -> WriteResult:
     if grant.expires <= time.time():
-        raise Rejected("permission", "current individual Cloud session")
+        raise Rejected("permission", "current Cloud authorization")
     # A reconnect can change the grant for the same person and operation.
     identity = (
         f"deployment-run:{grant.actor}:{grant.account}:"
