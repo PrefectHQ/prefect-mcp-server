@@ -1,5 +1,6 @@
 """The automation examples in the plugin are executable, disabled drafts."""
 
+import json
 import re
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +16,18 @@ from prefect_mcp_server.server import get_object_schema
 SKILL = (
     Path(__file__).resolve().parents[1] / "plugins/prefect/skills/automations/SKILL.md"
 )
+
+
+def test_marketplace_lists_the_bundled_automation_skill():
+    root = Path(__file__).resolve().parents[1]
+    marketplace = json.loads((root / ".claude-plugin/marketplace.json").read_text())
+    [plugin] = [entry for entry in marketplace["plugins"] if entry["name"] == "prefect"]
+    resources = {
+        root / plugin["source"] / path / "SKILL.md" for path in plugin["skills"]
+    }
+    assert SKILL in resources
+    assert SKILL.parent.parent / "workflows" / "SKILL.md" in resources
+    assert all(path.is_file() for path in resources)
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
