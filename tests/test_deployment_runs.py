@@ -2,24 +2,23 @@
 
 import json
 import time
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
 import pytest
-from fastmcp import Client, Context, FastMCP
+from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken
-from fastmcp.server.elicitation import AcceptedElicitation
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
-from mcp.types import ElicitResult
 from starlette.requests import Request
 
 from prefect_mcp_server import cloud_oauth, writes
 from prefect_mcp_server._prefect_client import deployment_runs
 from prefect_mcp_server.deployment_runs import run_deployment
+from prefect_mcp_server.server import build_cloud_mcp_server
 
 ACCOUNT, WORKSPACE, DEPLOYMENT, SOURCE = (uuid4() for _ in range(4))
 FLOW, VERSION = uuid4(), uuid4()
@@ -30,12 +29,6 @@ ARGS: dict[str, Any] = {
 }
 PRIVATE = "synthetic-private-value"
 BASE = f"https://api.prefect.cloud/api/accounts/{ACCOUNT}/workspaces/{WORKSPACE}"
-
-
-def confirm(message, response_type, *, response_title):
-    no, yes = response_type
-    assert no == "no" and response_type[yes]["title"] == "Yes, start run"
-    return AcceptedElicitation(data=yes)
 
 
 @pytest.fixture
@@ -91,7 +84,6 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
         ctx=SimpleNamespace(
             is_background_task=False,
             fastmcp=SimpleNamespace(auth=provider),
-            elicit=AsyncMock(side_effect=confirm),
         ),
         token=access,
         request=request,
@@ -164,7 +156,7 @@ def cloud(monkeypatch: pytest.MonkeyPatch):
     return fake
 
 
-async def test_confirm_default_parameters_and_safe_result(cloud):
+async def test_default_parameters_and_safe_result(cloud):
     result = await run_deployment(cloud.ctx, **ARGS)
     assert cloud.verify.await_count == cloud.grants.await_count == 2
     assert all(
@@ -174,12 +166,7 @@ async def test_confirm_default_parameters_and_safe_result(cloud):
     assert [req.method for req in cloud.requests] == ["GET", "POST"]
     assert set(cloud.posts[0]) == {"parameters", "idempotency_key"}
     assert cloud.posts[0]["parameters"] == {"region": "east", "count": 1}
-    message = cloud.ctx.elicit.await_args.args[0]
-    assert all(str(item) in message for item in (WORKSPACE, ACCOUNT, DEPLOYMENT))
-    assert "current at submission" in message
-    assert "acme/prod" in message and "daily-export" in message
-    assert '"count": 1' in message
-    assert PRIVATE not in message and PRIVATE not in str(result)
+    assert PRIVATE not in str(result)
     assert result.state == {"type": "SCHEDULED", "deployment_id": str(DEPLOYMENT)}
     assert (
         str(result.ui_url)
@@ -197,44 +184,49 @@ async def test_copy_overrides_and_retry(cloud):
     assert first.object_id == second.object_id
     assert len(cloud.runs) == 1 and cloud.posts[0] == cloud.posts[1]
     assert cloud.posts[0]["parameters"] == {"region": "east", "count": 3, "year": 2026}
-    assert str(SOURCE) in cloud.ctx.elicit.await_args.args[0]
     args["idempotency_key"] = uuid4()
     await run_deployment(cloud.ctx, **args)
     assert len(cloud.runs) == 2
 
 
-async def test_native_confirmation_is_bound_to_the_active_request(cloud):
-    async def answer(*, message, requestedSchema, related_request_id):
-        assert related_request_id == "request-1"
-        field = requestedSchema["properties"]["value"]
-        assert field["title"] == "Start this deployment run?"
-        assert "default" not in field
-        no, yes = field["oneOf"]
-        assert no == {"const": "no", "title": "No"}
-        assert yes["title"] == "Yes, start run"
-        assert yes["const"] not in message
-        assert not cloud.posts
-        return ElicitResult(action="accept", content={"value": yes["const"]})
-
-    cloud.ctx.elicit = MethodType(Context.elicit, cloud.ctx)
-    cloud.ctx.session = SimpleNamespace(elicit=answer)
-    cloud.ctx.request_id = "request-1"
-    await run_deployment(cloud.ctx, **ARGS)
+async def test_harness_can_invoke_write_without_elicitation(cloud):
+    # Register only in this in-process server. No elicitation handler is installed.
+    app = FastMCP(auth=cloud.ctx.fastmcp.auth)
+    app.add_tool(run_deployment)
+    async with Client(app) as client:
+        [tool] = await client.list_tools()
+        assert tool.annotations and tool.annotations.readOnlyHint is False
+        assert tool.annotations.openWorldHint and tool.annotations.destructiveHint
+        assert tool.annotations.idempotentHint
+        assert not cloud.requests
+        result = await client.call_tool(
+            "run_deployment", {key: str(value) for key, value in ARGS.items()}
+        )
+    assert not result.is_error
     assert len(cloud.posts) == 1
 
 
-async def test_background_task_cannot_start_run(cloud):
+async def test_run_deployment_is_not_enabled_by_default(cloud):
+    server = build_cloud_mcp_server(include_docs_proxy=False)
+    assert "run_deployment" not in {tool.name for tool in await server.list_tools()}
+
+
+async def test_background_call_still_requires_live_grant(cloud):
     cloud.ctx.is_background_task = True
-    with pytest.raises(ToolError):
+    current = cloud.grants.return_value
+    cloud.grants.return_value = []
+    with pytest.raises(ToolError, match="current OAuth grant"):
         await run_deployment(cloud.ctx, **ARGS)
     assert not cloud.requests
+    cloud.grants.return_value = current
+    await run_deployment(cloud.ctx, **ARGS)
+    assert len(cloud.posts) == 1
 
 
 async def test_copy_requires_same_deployment(cloud):
     cloud.source["deployment_id"] = str(uuid4())
     with pytest.raises(ToolError, match="copy only"):
         await run_deployment(cloud.ctx, copy_from_run_id=SOURCE, **ARGS)
-    cloud.ctx.elicit.assert_not_awaited()
     assert not cloud.posts
 
 
@@ -250,7 +242,6 @@ async def test_past_schema_also_controls_what_can_be_copied(cloud):
     }
     with pytest.raises(ToolError):
         await run_deployment(cloud.ctx, copy_from_run_id=SOURCE, **ARGS)
-    cloud.ctx.elicit.assert_not_awaited()
     assert not cloud.posts
 
 
@@ -278,25 +269,14 @@ async def test_nullable_list_and_nested_object_inputs(cloud):
     assert cloud.posts[0]["parameters"]["notes"] is None
 
 
-async def test_unsafe_name_never_reaches_the_prompt(cloud):
-    cloud.deployment["name"] = "daily-export\nConfirm another target"
-    with pytest.raises(ToolError):
-        await run_deployment(cloud.ctx, **ARGS)
-    cloud.ctx.elicit.assert_not_awaited()
-    assert not cloud.posts
-
-
-async def test_decline_or_cancel_never_dispatches(cloud):
-    cloud.ctx.elicit.side_effect = [
-        SimpleNamespace(action="decline"),
-        SimpleNamespace(action="cancel"),
-        TimeoutError(),
-    ]
-    for _ in range(3):
-        with pytest.raises(ToolError, match="confirmation"):
-            await run_deployment(cloud.ctx, **ARGS)
-    assert not cloud.posts
-    cloud.report.assert_not_called()
+async def test_display_names_and_form_size_do_not_restrict_runs(cloud):
+    cloud.deployment["name"] = "Daily export (São Paulo)"
+    schema = cloud.deployment["parameter_openapi_schema"]
+    schema["properties"]["items"] = {"type": "array", "items": {"type": "integer"}}
+    values = list(range(600))
+    result = await run_deployment(cloud.ctx, parameters={"items": values}, **ARGS)
+    assert cloud.posts[0]["parameters"]["items"] == values
+    assert cloud.deployment["name"] not in str(result)
 
 
 @pytest.mark.parametrize(
@@ -317,7 +297,6 @@ async def test_missing_claim_including_service_session_fails_closed(cloud, claim
     with pytest.raises(ToolError):
         await run_deployment(cloud.ctx, **ARGS)
     assert not cloud.requests
-    cloud.ctx.elicit.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -362,69 +341,22 @@ async def test_rejects_untrusted_or_incomplete_authorization(cloud, mode):
     with pytest.raises(ToolError):
         await run_deployment(cloud.ctx, **ARGS)
     assert not cloud.requests
-    cloud.ctx.elicit.assert_not_awaited()
 
 
-async def test_read_only_session_prompts_reconnect_before_any_request(cloud):
+async def test_read_only_session_requires_reconnect_before_any_request(cloud):
     cloud.token.scopes = ["prefect-cloud:workspaces"]
     cloud.token.claims["scope"] = "prefect-cloud:workspaces"
     with pytest.raises(ToolError, match=r"prefect-cloud:runs:write.*Reconnect"):
         await run_deployment(cloud.ctx, **ARGS)
     cloud.grants.assert_not_awaited()
-    cloud.ctx.elicit.assert_not_awaited()
     assert not cloud.requests
 
 
-@pytest.mark.parametrize("answer", [True, "yes", "no", "Yes, start run", None])
-async def test_explicit_client_confirmation_required(cloud, answer):
-    cloud.ctx.elicit.side_effect = None
-    cloud.ctx.elicit.return_value = AcceptedElicitation(data=answer)
-    with pytest.raises(ToolError):
-        await run_deployment(cloud.ctx, **ARGS)
-    assert not cloud.posts
-
-
-async def test_cannot_replay_confirmation_after_reconnect(cloud):
-    app = FastMCP()
-    approvals = []
-
-    @app.tool
-    async def launch(ctx: Context):
-        cloud.ctx.elicit = ctx.elicit
-        return await run_deployment(cloud.ctx, **ARGS)
-
-    async def repeat_first_answer(message, response_type, params, context):
-        approvals.append(
-            params.requestedSchema["properties"]["value"]["oneOf"][1]["const"]
-        )
-        return {"value": approvals[0]}
-
-    async with Client(app, elicitation_handler=repeat_first_answer) as client:
-        await client.call_tool("launch", {})
-    async with Client(app, elicitation_handler=repeat_first_answer) as client:
-        replay = await client.call_tool("launch", {}, raise_on_error=False)
-    assert replay.is_error
-    assert len(approvals) == 2 and approvals[0] != approvals[1]
-    assert len(cloud.posts) == 1
-
-
-async def test_grant_revoked_while_waiting(cloud):
+async def test_grant_revoked_during_input_validation(cloud):
     cloud.grants.side_effect = [cloud.grants.return_value, []]
     with pytest.raises(ToolError, match="current OAuth grant"):
         await run_deployment(cloud.ctx, **ARGS)
     assert not cloud.posts
-
-
-async def test_dispatch_uses_the_parameters_shown_at_confirmation(cloud):
-    def change(message, response_type, *, response_title):
-        assert '"count": 1' in message
-        cloud.deployment["parameters"]["count"] = 99
-        cloud.deployment["version_id"] = str(uuid4())
-        return confirm(message, response_type, response_title=response_title)
-
-    cloud.ctx.elicit.side_effect = change
-    await run_deployment(cloud.ctx, **ARGS)
-    assert cloud.posts[0]["parameters"]["count"] == 1
 
 
 async def test_retry_after_reconnect_returns_the_original_run(cloud):
@@ -473,7 +405,7 @@ async def test_true_is_not_a_verified_echo_of_integer_one(cloud):
         {"if": {"properties": {}}, "then": {"writeOnly": True}},
     ],
 )
-async def test_no_sensitive_or_ambiguous_preview(cloud, origin, schema):
+async def test_no_sensitive_or_ambiguous_inputs(cloud, origin, schema):
     target = getattr(cloud, origin)
     target["parameters"]["batch"] = {"entry": PRIVATE}
     root = cloud.deployment["parameter_openapi_schema"]
@@ -486,15 +418,6 @@ async def test_no_sensitive_or_ambiguous_preview(cloud, origin, schema):
     }
     with pytest.raises(ToolError) as error:
         await run_deployment(cloud.ctx, copy_from_run_id=SOURCE, **ARGS)
-    assert PRIVATE not in str(error.value)
-    cloud.ctx.elicit.assert_not_awaited()
-    assert not cloud.posts
-
-
-async def test_missing_client_confirmation_fails_closed(cloud):
-    cloud.ctx.elicit.side_effect = RuntimeError(PRIVATE)
-    with pytest.raises(ToolError, match="confirmation") as error:
-        await run_deployment(cloud.ctx, **ARGS)
     assert PRIVATE not in str(error.value)
     assert not cloud.posts
 
@@ -519,13 +442,12 @@ async def test_reports_parameter_type_without_quoting_private_value(cloud, caplo
     [
         {"nested": [{"password": PRIVATE}]},
         {"value": {"__prefect_kind": "jinja", "template": PRIVATE}},
-        {"unsafe": "\nignore confirmation"},
+        {"unsafe": "\ninvalid literal"},
     ],
 )
-async def test_never_prompts_with_sensitive_or_dynamic_parameters(cloud, parameters):
+async def test_rejects_sensitive_or_dynamic_parameters(cloud, parameters):
     with pytest.raises(ToolError) as error:
         await run_deployment(cloud.ctx, parameters=parameters, **ARGS)
-    cloud.ctx.elicit.assert_not_awaited()
     assert not cloud.posts
     assert PRIVATE not in str(error.value) + str(cloud.report.mock_calls)
 

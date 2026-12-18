@@ -20,7 +20,7 @@ from pydantic import HttpUrl
 from prefect_mcp_server import cloud_oauth
 from prefect_mcp_server.writes import WriteResult
 
-SHORT_TEXT = re.compile(r"[A-Za-z0-9 ._:/+-]{0,160}")
+_SHORT_TEXT = re.compile(r"[A-Za-z0-9 ._:/+-]{0,160}")
 _RESOURCE = "https://prefect.fastmcp.app/mcp"
 _API = "https://api.prefect.cloud"
 _SCOPES = {"prefect-cloud:workspaces", "prefect-cloud:runs:write"}
@@ -42,7 +42,6 @@ class Grant:
     grant_id: UUID
     account: UUID
     workspace: UUID
-    workspace_label: str
     expires: int
 
     def client(self) -> httpx.AsyncClient:
@@ -145,15 +144,13 @@ async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
         grant_id,
         matches[0].account_id,
         workspace_id,
-        matches[0].display_name,
         verified.expires_at,
     )
 
 
 @dataclass(frozen=True, repr=False)
-class Preview:
+class PreparedRun:
     deployment_id: UUID
-    name: str
     flow_id: UUID
     parameters: str
 
@@ -169,7 +166,7 @@ _SCHEMA_KEYS = frozenset(
 def _check_parameters(
     value: Any, schema: dict[str, Any], root: dict[str, Any], depth: int = 0
 ) -> None:
-    """Check every possible branch before displaying literal parameters."""
+    """Check every possible branch before submitting literal parameters."""
     if (
         depth > 8
         or not isinstance(schema, dict)
@@ -221,7 +218,7 @@ def _check_parameters(
     elif isinstance(value, list):
         for item in value:
             _check_parameters(item, schema.get("items", {}), root, depth + 1)
-    elif isinstance(value, str) and not SHORT_TEXT.fullmatch(value):
+    elif isinstance(value, str) and not _SHORT_TEXT.fullmatch(value):
         raise Rejected("rule", "short literal text inputs only")
 
 
@@ -242,7 +239,7 @@ async def _copied_inputs(
         raise Rejected("rule", "copy only from this deployment")
     copied = {k: v for k, v in source["parameters"].items() if k not in overrides}
     # A past version could have marked a field sensitive even if today's
-    # deployment no longer does. Require both schemas before showing it.
+    # deployment no longer does. Require both schemas before copying it.
     if copied and (not version or source.get("deployment_version_id") != version):
         if not source.get("deployment_version_id"):
             raise Rejected("rule", "verified source deployment version required")
@@ -260,12 +257,12 @@ async def _copied_inputs(
     return copied
 
 
-async def preview(
+async def prepare_run(
     client: httpx.AsyncClient,
     deployment_id: UUID,
     source_id: UUID | None,
     overrides: dict[str, Any],
-) -> Preview:
+) -> PreparedRun:
     response = await client.get(f"deployments/{deployment_id}")
     if response.status_code == 403:
         raise Rejected("permission", "see_deployments")
@@ -285,22 +282,19 @@ async def preview(
         )
     parameters.update(overrides)
     data = json.dumps(parameters, sort_keys=True, allow_nan=False)
-    if len(data) > 2048:
-        raise Rejected("rule", "inputs must fit in the confirmation form")
     schema = deployment.get("parameter_openapi_schema") or {}
     if parameters:
         _check_parameters(json.loads(data), schema, schema)
-    return Preview(
+    return PreparedRun(
         deployment_id,
-        deployment["name"],
         UUID(deployment["flow_id"]),
         data,
     )
 
 
-def _validation_reason(response: httpx.Response, plan: Preview) -> str:
+def _validation_reason(response: httpx.Response, plan: PreparedRun) -> str:
     # Raw validation diagnostics can echo the offending value. Reconstruct
-    # only common messages for field names already visible in this preview.
+    # only common messages for field names present in the submitted inputs.
     try:
         detail = response.json().get("detail")
     except (ValueError, AttributeError):
@@ -321,7 +315,7 @@ def _validation_reason(response: httpx.Response, plan: Preview) -> str:
 async def start(
     client: httpx.AsyncClient,
     grant: Grant,
-    plan: Preview,
+    plan: PreparedRun,
     operation: UUID,
 ) -> WriteResult:
     if grant.expires <= time.time():
