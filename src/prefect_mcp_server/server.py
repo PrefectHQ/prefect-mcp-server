@@ -767,13 +767,29 @@ CLOUD_OAUTH_TOOLS = (list_authorized_workspaces,)
 EXECUTION_PLAN_TOOLS = execution_plans.EXECUTION_PLAN_TOOLS
 
 
-def tool_annotations(tool: Any, *, read_only: bool) -> ToolAnnotations:
-    """Return directory-ready safety annotations for a registered tool."""
+def tool_annotations(
+    tool: Any,
+    *,
+    read_only: bool,
+    destructive: bool | None = None,
+    idempotent: bool | None = None,
+    open_world: bool | None = None,
+) -> ToolAnnotations:
+    """Require an explicit decision about each side effect of a write."""
+    if read_only:
+        if destructive is not None or idempotent is not None:
+            raise ValueError("Mutation hints do not apply to read-only tools")
+        destructive = False
+        open_world = open_world or False
+    elif destructive is None or idempotent is None or open_world is None:
+        raise ValueError("Writes must declare destructive, idempotent and open_world")
+
     return ToolAnnotations(
         title=tool.__name__.replace("_", " ").title(),
         readOnlyHint=read_only,
-        openWorldHint=False,
-        destructiveHint=not read_only,
+        openWorldHint=open_world,
+        destructiveHint=destructive,
+        idempotentHint=idempotent,
     )
 
 
@@ -868,10 +884,17 @@ def build_prefect_mcp_server(
             server.tool(annotations=tool_annotations(tool, read_only=True))(tool)
 
     for tool in EXECUTION_PLAN_TOOLS:
-        annotations = tool_annotations(
-            tool,
-            read_only=tool is not execution_plans.execution_plans_publish,
-        )
+        if tool is execution_plans.execution_plans_publish:
+            # Each call creates a version and can replace the active one.
+            annotations = tool_annotations(
+                tool,
+                read_only=False,
+                destructive=True,
+                idempotent=False,
+                open_world=False,
+            )
+        else:
+            annotations = tool_annotations(tool, read_only=True)
         server.tool(annotations=annotations)(tool)
 
     return server
