@@ -115,9 +115,14 @@ async def authorize(ctx: Context, workspace_id: UUID) -> Grant:
         or claims.get("service_account_id")
     ):
         raise Rejected("permission", "current individual Cloud session")
-    if not _SCOPES.issubset(verified.scopes) or not _SCOPES.issubset(
-        claims.get("scope", "").split()
-    ):
+    claimed_scopes = set(claims.get("scope", "").split())
+    if set(verified.scopes) == claimed_scopes == {"prefect-cloud:workspaces"}:
+        raise Rejected(
+            "permission",
+            "prefect-cloud:runs:write. Reconnect to Prefect Cloud in your MCP "
+            "client and allow it to start deployment runs.",
+        )
+    if not _SCOPES.issubset(verified.scopes) or not _SCOPES.issubset(claimed_scopes):
         raise Rejected(
             "permission", "prefect-cloud:workspaces and prefect-cloud:runs:write"
         )

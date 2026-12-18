@@ -365,6 +365,16 @@ async def test_rejects_untrusted_or_incomplete_authorization(cloud, mode):
     cloud.ctx.elicit.assert_not_awaited()
 
 
+async def test_read_only_session_prompts_reconnect_before_any_request(cloud):
+    cloud.token.scopes = ["prefect-cloud:workspaces"]
+    cloud.token.claims["scope"] = "prefect-cloud:workspaces"
+    with pytest.raises(ToolError, match=r"prefect-cloud:runs:write.*Reconnect"):
+        await run_deployment(cloud.ctx, **ARGS)
+    cloud.grants.assert_not_awaited()
+    cloud.ctx.elicit.assert_not_awaited()
+    assert not cloud.requests
+
+
 @pytest.mark.parametrize("answer", [True, "yes", "no", "Yes, start run", None])
 async def test_explicit_client_confirmation_required(cloud, answer):
     cloud.ctx.elicit.side_effect = None
