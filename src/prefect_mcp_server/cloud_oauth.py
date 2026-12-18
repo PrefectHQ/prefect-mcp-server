@@ -43,6 +43,7 @@ class CloudOAuthSettings(BaseSettings):
     )
 
     enabled: bool = Field(default=False)
+    advertise_workspace_write: bool = False
     auth_token_key: str | None = Field(default=None)
     auth_jwks_uri: str | None = Field(default=None)
     environment: CloudEnvironment = Field(default="prod")
@@ -228,11 +229,14 @@ def build_auth_provider(*, require_enabled: bool = False) -> RemoteAuthProvider 
             required_scopes=["prefect-cloud:workspaces"],
             base_url=settings.resolved_public_base_url,
         )
+    supported = ["prefect-cloud:workspaces"]
+    if settings.advertise_workspace_write:
+        supported.append("prefect-cloud:workspaces:write")
     return PrefectCloudRemoteAuthProvider(
         token_verifier=token_verifier,
         authorization_servers=[AnyHttpUrl(settings.resolved_authorization_server)],
         base_url=settings.resolved_public_base_url,
-        scopes_supported=["prefect-cloud:workspaces"],
+        scopes_supported=supported,
     )
 
 
@@ -330,6 +334,7 @@ async def exchange_client_credentials_token(
     client_id: str | None = None,
     client_secret: str | None = None,
     scope: str = "prefect-cloud:workspaces",
+    resource: str | None = None,
 ) -> ClientCredentialsToken:
     """Exchange service-account MCP OAuth credentials for token metadata."""
     resolved_client_id = client_id or settings.client_id
@@ -347,7 +352,16 @@ async def exchange_client_credentials_token(
     ) as client:
         response = await client.post(
             "/auth/mcp/oauth/token",
-            data={"grant_type": "client_credentials", "scope": scope},
+            data={
+                "grant_type": "client_credentials",
+                "scope": scope,
+                "resource": resource
+                or (
+                    "https://prefect.fastmcp.app/mcp"
+                    if settings.environment == "prod"
+                    else settings.resolved_resource_url
+                ),
+            },
         )
         response.raise_for_status()
 
@@ -377,11 +391,13 @@ async def exchange_client_credentials(
     client_id: str | None = None,
     client_secret: str | None = None,
     scope: str = "prefect-cloud:workspaces",
+    resource: str | None = None,
 ) -> str:
     """Exchange service-account MCP OAuth credentials for a bearer token."""
     token = await exchange_client_credentials_token(
         client_id=client_id,
         client_secret=client_secret,
         scope=scope,
+        resource=resource,
     )
     return token.access_token

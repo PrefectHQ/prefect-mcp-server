@@ -419,9 +419,16 @@ def test_protected_resource_metadata_preserves_authorization_server_origin() -> 
     assert response.json()["authorization_servers"] == ["https://api.prefect.cloud"]
 
 
+@pytest.mark.parametrize("write", [False, True])
 async def test_exchange_client_credentials_posts_oauth_request(
     monkeypatch: pytest.MonkeyPatch,
+    write: bool,
 ) -> None:
+    scope = "prefect-cloud:workspaces"
+    if write:
+        scope += " prefect-cloud:workspaces:write"
+    resource = "https://other.example.org/mcp" if write else None
+
     class Response:
         def raise_for_status(self) -> None:
             pass
@@ -431,7 +438,7 @@ async def test_exchange_client_credentials_posts_oauth_request(
                 "access_token": "mcp-access-token",
                 "token_type": "bearer",
                 "expires_in": 1800,
-                "scope": "prefect-cloud:workspaces",
+                "scope": scope,
             }
 
     class Client:
@@ -450,26 +457,32 @@ async def test_exchange_client_credentials_posts_oauth_request(
             assert path == "/auth/mcp/oauth/token"
             assert data == {
                 "grant_type": "client_credentials",
-                "scope": "prefect-cloud:workspaces",
+                "resource": resource or "https://example.org/mcp",
+                "scope": scope,
             }
             return Response()
 
     monkeypatch.setattr(cloud_oauth.settings, "environment", "stg")
     monkeypatch.setattr(cloud_oauth.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(cloud_oauth.settings, "public_base_url", "https://example.org")
 
     token = await cloud_oauth.exchange_client_credentials_token(
         client_id="client-id",
         client_secret="client-secret",
+        scope=scope,
+        resource=resource,
     )
 
     assert token.access_token == "mcp-access-token"
     assert token.token_type == "bearer"
     assert token.expires_in == 1800
-    assert token.scope == "prefect-cloud:workspaces"
+    assert token.scope == scope
 
     token_string = await cloud_oauth.exchange_client_credentials(
         client_id="client-id",
         client_secret="client-secret",
+        scope=scope,
+        resource=resource,
     )
     assert token_string == "mcp-access-token"
 
@@ -482,3 +495,18 @@ def test_exchange_client_credentials_requires_credentials(
 
     with pytest.raises(RuntimeError, match="PREFECT_MCP_CLOUD_CLIENT_ID"):
         asyncio.run(cloud_oauth.exchange_client_credentials())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_discovery_never_requires_workspace_write(monkeypatch, enabled):
+    monkeypatch.setattr(cloud_oauth.settings, "enabled", True)
+    monkeypatch.setattr(cloud_oauth.settings, "advertise_workspace_write", enabled)
+    provider = cloud_oauth.build_auth_provider()
+    assert provider is not None
+    assert provider.token_verifier.required_scopes == ["prefect-cloud:workspaces"]
+    app = Starlette(routes=provider.get_routes("/mcp"))
+    metadata = TestClient(app).get("/.well-known/oauth-protected-resource/mcp").json()
+    expected = ["prefect-cloud:workspaces"]
+    if enabled:
+        expected.append("prefect-cloud:workspaces:write")
+    assert metadata["scopes_supported"] == expected

@@ -171,6 +171,27 @@ Useful first prompts:
 - "Look across all authorized workspaces and summarize recent failed flow runs."
 - "Compare deployment health between my staging and production workspaces."
 
+### Optional workspace writes
+
+The deployment run tool is unregistered. On an opt-in host, setting
+`PREFECT_MCP_CLOUD_ADVERTISE_WORKSPACE_WRITE=true` advertises an additional
+scope. Leave it off on shared hosts because some clients request every
+advertised scope. Discovery alone cannot enable tools or grant permissions.
+
+For a write-capable client, register and request
+`prefect-cloud:workspaces prefect-cloud:workspaces:write` using the full
+MCP URL as the resource. Reconnect with S256 PKCE to change consent.
+Refreshing preserves the previous choice. Write consent covers workspace
+changes allowed by the user's Cloud role and object permissions, including
+changes made directly through the API. Account administration stays separate.
+
+The client applies its approval policy before calling `run_deployment`.
+It starts immediately. Each call without an `idempotency_key` requests a
+new run. For safe retries, supply a UUID and reuse it with the same inputs.
+If the outcome is uncertain, check the deployment first and use the UUID
+returned in the error for any retry. If the connection drops before you get
+a key, check for an existing run before calling again. Never pass secrets.
+
 ### Unattended Service-Account Clients
 
 Browser OAuth is the right flow for human-operated MCP clients. Workflow agents and other noninteractive runtimes should use service-account MCP OAuth credentials issued by Prefect Cloud, exchange those credentials for an MCP bearer token, and connect to the hosted MCP URL with an `Authorization` header.
@@ -181,6 +202,13 @@ export PREFECT_MCP_CLOUD_CLIENT_SECRET=...
 
 uvx --from prefect-mcp prefect-mcp-cloud-token
 ```
+
+The token helper requests read access by default. For a service account
+authorized for workspace writes, request a new token with
+`--scope "prefect-cloud:workspaces prefect-cloud:workspaces:write"`.
+Use `--resource` to specify the full MCP URL when it differs from the hosted
+production default. The token must identify a Cloud-validated service account
+via the signed `client_credentials` grant type.
 
 Agents can also exchange credentials in process before constructing their MCP client:
 
