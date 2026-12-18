@@ -102,18 +102,19 @@ targets the intended workspace. Otherwise return the draft.
 1. Recheck targets and record the UUIDs of existing name matches. Inspect
    each by ID. If an equivalent rule exists, show it and stop.
 2. Show the final YAML, workspace, targets, scope and recurring effects.
-   Get human confirmation in the client before creation. For immediate
-   activation, separately obtain explicit human approval in the client for
-   the exact rule with `enabled: true`. Confirm again if the workspace,
-   target or definition changes.
-3. Save the approved rule exactly in a new `automation.yaml`. A top-level
+   Keep `enabled: false` unless the user explicitly requests immediate
+   activation of this rule. In that case, show `enabled: true` in the same
+   draft. Let the client apply its approval policy to the single create
+   command. If the workspace, target or definition changes, show the revision.
+3. Save the final rule exactly in a new `automation.yaml`. A top-level
    list or `automations` wrapper creates a batch. Run
    `prefect automation create --from-file automation.yaml` once.
 4. Even on reported success, repeat the name search and compare UUIDs.
    The SDK can retry a request internally. Inspect each new or returned ID
    with `prefect automation inspect --id <automation-uuid> --json`. Expect
    exactly one new UUID matching the returned ID. Compare its stored trigger,
-   actions, targets and enabled state with the approved draft.
+   actions, targets and enabled state with the final draft.
 5. Report the full UUIDs and verified status. Stop if any check is incomplete
    or ambiguous. Never retry or activate while the outcome is uncertain.
-   A retry or later activation requires fresh, explicit human approval.
+   Apply the client's policy to any retry. Activate a saved draft only
+   when the user explicitly requests activation.
