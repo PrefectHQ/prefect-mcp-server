@@ -80,10 +80,11 @@ all five questions before you reply, even when the first one seems to explain it
    A limit of 0 blocks every run. With the `CANCEL_NEW` strategy, extra runs become
    Cancelled instead of waiting.
 5. **Is the pool's or queue's limit full?** If either has a `concurrency_limit`, count
-   the runs using it. Runs of every deployment in the pool share it. List them with
-   `{"state": {"type": {"any_": ["RUNNING", "PENDING"]}}}` and match `work_pool_name`
-   and `work_queue_name`. Say that slots are free only after this query. No tool
-   reports it: `active_slots` in `get_dashboard` is 0 here even when the limit is full.
+   the runs using it. Runs of every deployment in the pool share it. `get_flow_runs`
+   has no filter for the work pool, so list them all with
+   `{"state": {"type": {"any_": ["RUNNING", "PENDING"]}}}` and count the ones whose
+   `work_pool_name` or `work_queue_name` matches. Never use `active_slots` from
+   `get_dashboard` here. It shows 0 for these limits even when they're full.
 
 Name the runs that fill a limit, and how long they've been going. One that should have
 ended long ago is probably the thing to fix. These lists are newest first, so if
@@ -109,6 +110,8 @@ In the answer, give every question that found a problem as its own cause.
 
 - `get_dashboard` counts only failures from the last hour, and stops counting at 50.
 - `read_events` covers only the last hour unless you pass `occurred_after`.
+- `success: false` means that the query failed, not that nothing matched. Read the
+  `error`, correct the filter and ask again before you conclude anything.
 - `truncated: true` means that there are more results than you saw.
 - HTTP 429 in the logs means rate limiting. If the service is the Prefect API and
   `review_rate_limits` is available, use it.
