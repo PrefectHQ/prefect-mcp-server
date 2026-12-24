@@ -119,6 +119,15 @@ async def get_task_runs(
             # Build filter from JSON if provided
             task_run_filter = None
             if filter:
+                state = filter.get("state")
+                if isinstance(state, dict) and any(
+                    isinstance(rule, dict) and rule.get("any_")
+                    for rule in (state.get("type"), state.get("name"))
+                ):
+                    # Prefect 3.7.1 requires both nullable fields even when
+                    # filtering by just one. Preserve all supplied keys for
+                    # validation and leave the caller's filter untouched.
+                    filter = {**filter, "state": {"type": None, "name": None, **state}}
                 task_run_filter = TaskRunFilter.model_validate(filter, extra="forbid")
 
             # Fetch task runs
