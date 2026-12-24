@@ -39,8 +39,10 @@ Late is a state name, not a type. Filter with `{"state": {"name": {"any_": ["Lat
 1. Read `state_message`. An exception there is often the whole answer.
 2. If it only counts failures, such as `2/5 states failed`, the cause is in a task.
    Call `get_task_runs` with
-   `{"flow_run_id": {"any_": ["<id>"]}, "state": {"type": {"any_": ["FAILED", "CRASHED"]}, "name": null}}`
+   `{"flow_run_id": {"any_": ["<id>"]}, "state": {"type": {"any_": ["FAILED", "CRASHED"]}, "name": {"any_": ["Failed", "Crashed", "TimedOut"]}}}`
    and read each `state_message`. The earliest failure usually caused the others.
+   If that finds nothing, filter by `flow_run_id` alone and read the runs that didn't
+   complete. Don't settle for the logs, which often leave the task's error out.
 3. Read the logs for what led up to it. `get_flow_run_logs` returns the oldest
    entries first, so when `truncated` is true the error is probably missing. Ask
    again with a higher `limit`, up to 1000. If that's still truncated, rely on the
@@ -80,8 +82,8 @@ all five questions before you reply, even when the first one seems to explain it
 5. **Is the pool's or queue's limit full?** If either has a `concurrency_limit`, count
    the runs using it. Runs of every deployment in the pool share it. List them with
    `{"state": {"type": {"any_": ["RUNNING", "PENDING"]}}}` and match `work_pool_name`
-   and `work_queue_name`. Never use `active_slots` from `get_dashboard` here. It
-   shows 0 for these limits even when they're full.
+   and `work_queue_name`. Say that slots are free only after this query. No tool
+   reports it: `active_slots` in `get_dashboard` is 0 here even when the limit is full.
 
 Name the runs that fill a limit, and how long they've been going. One that should have
 ended long ago is probably the thing to fix. These lists are newest first, so if

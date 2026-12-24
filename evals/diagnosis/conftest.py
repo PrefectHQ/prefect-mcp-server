@@ -39,13 +39,13 @@ def loaded_skills() -> list[str]:
 
 @pytest.fixture
 async def agent(
-    prefect_mcp_server: MCPToolset, simple_model: str, loaded_skills: list[str]
+    prefect_mcp_server: MCPToolset, reasoning_model: str, loaded_skills: list[str]
 ) -> Agent:
     """List each served skill by description, and load its text only on request."""
     agent = Agent(
         name="Prefect Diagnosis Agent",
         toolsets=[prefect_mcp_server],
-        model=simple_model,
+        model=reasoning_model,
     )
     if not SERVED_GUIDANCE:
         return agent
