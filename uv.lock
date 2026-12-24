@@ -3046,7 +3046,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastmcp", specifier = ">=3.3.1,<4" },
-    { name = "logfire", specifier = ">=4.32.1" },
+    { name = "logfire", specifier = ">=4.32.1,<6.2" },
     { name = "prefect", specifier = ">=3.4.22" },
     { name = "pydantic", specifier = ">=2.12.0" },
 ]

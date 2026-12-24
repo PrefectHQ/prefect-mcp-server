@@ -6,6 +6,7 @@ import pytest
 from fastmcp import Client
 from jsonschema import Draft202012Validator
 
+from prefect_mcp_server._prefect_client.automations import _action_choices
 from prefect_mcp_server.server import get_object_schema, mcp
 
 
@@ -47,7 +48,8 @@ async def test_focused_schema_through_mcp():
 
 async def test_all_action_types_have_resolvable_schemas():
     full = await get_object_schema("automation")
-    choices = full["properties"]["actions"]["items"]["anyOf"]
+    choices = _action_choices(full["properties"]["actions"]["items"])
+    assert len(choices) > 1
     for choice in choices:
         name = choice["$ref"].split("/")[-1]
         action_type = full["$defs"][name]["properties"]["type"]["const"]
@@ -56,7 +58,7 @@ async def test_all_action_types_have_resolvable_schemas():
             assert ref.startswith("#/$defs/")
             assert ref.split("/")[-1] in focused["$defs"]
         for field in ["actions", "actions_on_trigger", "actions_on_resolve"]:
-            assert focused["properties"][field]["items"]["anyOf"] == [choice]
+            assert focused["properties"][field]["items"] == {"anyOf": [choice]}
     assert await get_object_schema("automation") == full
 
 
