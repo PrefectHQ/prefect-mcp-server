@@ -3,6 +3,7 @@
 import inspect
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -12,6 +13,7 @@ from fastmcp import FastMCP
 from fastmcp.server import create_proxy
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.providers.proxy import ProxyClient
+from fastmcp.skills.provider import SkillsDirectoryProvider
 from mcp_types import ToolAnnotations
 from prefect.client.base import ServerType, determine_server_type
 from prefect.types import Name
@@ -82,6 +84,10 @@ def _configure_logfire() -> None:
 
 _configure_logfire()
 
+PACKAGE_DIR = Path(__file__).parent
+# One text for clients that show server instructions and those that only call tools.
+ORIENTATION = (PACKAGE_DIR / "orientation.md").read_text(encoding="utf-8").strip()
+
 WorkspaceId = Annotated[
     UUID,
     Field(
@@ -96,15 +102,7 @@ def orientation() -> str:
     Summarizes supported inspection, documentation, schema, and optional authoring
     capabilities. It does not access or modify Prefect data.
     """
-    return """
-    Default Prefect inspection tools are read-only. For ordinary mutations, use the CLI.
-
-    If experimental execution-plan authoring is enabled, execution_plans_get_schema can retrieve the Cloud-authored document schema, and execution_plans_publish can create and activate execution-plan versions with credentials that have those write permissions.
-
-    Use docs_get_release_notes for the latest or version-specific Prefect OSS release notes. Use docs_search_prefect for other Prefect concepts, usage examples, and best practices.
-
-    Use get_object_schema to get JSON schemas for complex objects like automations.
-    """
+    return ORIENTATION
 
 
 async def get_identity(
@@ -813,7 +811,8 @@ def build_prefect_mcp_server(
     include_cloud_oauth_tools: bool = False,
 ) -> FastMCP:
     """Build a Prefect MCP server from shared tools and optional Cloud adapters."""
-    server = FastMCP(name, auth=auth_provider)
+    server = FastMCP(name, instructions=ORIENTATION, auth=auth_provider)
+    server.add_provider(SkillsDirectoryProvider(PACKAGE_DIR / "skills"))
     server.custom_route(
         "/.well-known/openai-apps-challenge",
         methods=["GET"],

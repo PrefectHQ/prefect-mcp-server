@@ -69,9 +69,9 @@ def test_logfire_configures_service_name_and_sampling(
 async def test_server_has_expected_capabilities(prefect_mcp_server: FastMCP) -> None:
     """Test that the server exposes expected MCP capabilities."""
     async with Client(prefect_mcp_server) as client:
-        # All resources have been converted to tools
+        # Everything but skills has been converted to tools
         resources = await client.list_resources()
-        assert len(resources) == 0
+        assert all(str(r.uri).startswith("skill://") for r in resources)
 
         # No more resource templates - all converted to tools
         templates = await client.list_resource_templates()
