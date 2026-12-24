@@ -1,5 +1,6 @@
 """Integration tests for inspection tools that actually call the Prefect API."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from uuid import UUID, uuid4
 
@@ -65,11 +66,15 @@ async def test_get_deployment_not_found():
 async def test_flow_and_task_runs(prefect_client: PrefectClient):
     """Inspect a task from this flow run, independent of run ordering."""
     run_id = sample_flow(n=3)
-    task_runs = await prefect_client.read_task_runs(
-        flow_run_filter=FlowRunFilter(id=FlowRunFilterId(any_=[run_id])),
-        limit=1,
-    )
-    assert task_runs
+    # The server saves task runs from events, shortly after the flow returns.
+    async with asyncio.timeout(30):
+        while not (
+            task_runs := await prefect_client.read_task_runs(
+                flow_run_filter=FlowRunFilter(id=FlowRunFilterId(any_=[run_id])),
+                limit=1,
+            )
+        ):
+            await asyncio.sleep(0.1)
     task_run_id = str(task_runs[0].id)
     task_result = await get_task_run(task_run_id)
 
