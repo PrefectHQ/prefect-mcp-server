@@ -115,6 +115,18 @@ async def get_automations(
             }
 
 
+def _action_choices(items: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the known action types from the schema for an action list.
+
+    Prefect 3.9 nests the known types beside UnknownAction, a passthrough for
+    types this client doesn't recognize. Older versions list them directly.
+    """
+    for variant in items.get("oneOf", []):
+        if "anyOf" in variant:
+            return variant["anyOf"]
+    return items["anyOf"]
+
+
 def get_automation_schema(action_type: str | None = None) -> dict[str, Any]:
     """Build the complete automation schema or focus its action definitions."""
     from prefect.events.schemas.automations import AutomationCore
@@ -150,7 +162,7 @@ def get_automation_schema(action_type: str | None = None) -> dict[str, Any]:
     }
     if action_type is not None:
         definitions = schema["$defs"]
-        choices = schema["properties"]["actions"]["items"]["anyOf"]
+        choices = _action_choices(schema["properties"]["actions"]["items"])
         actions = {
             definitions[choice["$ref"].split("/")[-1]]["properties"]["type"][
                 "const"
@@ -163,7 +175,7 @@ def get_automation_schema(action_type: str | None = None) -> dict[str, Any]:
                 f"Expected one of: {', '.join(sorted(actions))}"
             )
         for field in ("actions", "actions_on_trigger", "actions_on_resolve"):
-            schema["properties"][field]["items"]["anyOf"] = [actions[action_type]]
+            schema["properties"][field]["items"] = {"anyOf": [actions[action_type]]}
 
         # Follow references from the root, including recursive trigger definitions.
         schema.pop("$defs")

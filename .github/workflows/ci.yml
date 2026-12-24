@@ -9,6 +9,7 @@ on:
       - "tests/**"
       - "uv.lock"
       - "pyproject.toml"
+      - "justfile"
       - ".github/workflows/ci.yml"
 
   pull_request:
@@ -18,6 +19,7 @@ on:
       - "tests/**"
       - "uv.lock"
       - "pyproject.toml"
+      - "justfile"
       - ".github/workflows/ci.yml"
 
   workflow_dispatch:
@@ -57,6 +59,35 @@ jobs:
 
       - name: Run tests
         run: just test
+
+  # The hosted server resolves pyproject.toml and ignores uv.lock, so it can run
+  # newer dependencies than the locked tests cover.
+  test-unlocked:
+    name: "test: newest allowed dependencies"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.15"
+          # SHA-256 of uv-x86_64-unknown-linux-gnu.tar.gz in the uv 0.13.15 release.
+          checksum: "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+          python-version: "3.12"
+
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+        with:
+          just-version: "1.59.0"
+
+      - name: Run tests
+        run: just test-unlocked
 
   evals:
     runs-on: ubuntu-latest

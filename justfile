@@ -28,6 +28,18 @@ setup: check-uv
 test:
     uv run --all-packages --frozen pytest -xvs tests
 
+# Run tests against the newest versions pyproject.toml allows, as the hosted server installs them
+test-unlocked:
+    #!/usr/bin/env sh
+    set -eu
+    venv="$(mktemp -d)/venv"
+    uv venv --python 3.12 "$venv"
+    uv pip install --python "$venv" .
+    # Hold the runtime versions in place while adding the test tools.
+    uv pip freeze --python "$venv" --exclude prefect-mcp > "$venv/runtime.txt"
+    uv pip install --python "$venv" --constraint "$venv/runtime.txt" pytest pytest-asyncio pydantic-ai-slim
+    "$venv/bin/python" -m pytest -xvs tests --ignore tests/docs_mcp
+
 # Run linting
 lint:
     uv run --all-packages --frozen ruff check --fix
