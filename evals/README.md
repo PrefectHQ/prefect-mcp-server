@@ -56,12 +56,26 @@ CI checks the shared pytest report. A missing, skipped, duplicate or failed
 required case fails the eval job. Other behavioral failures remain advisory.
 Run just this scenario with `uv run --frozen pytest evals/test_global_concurrency_limits.py`.
 
+### with and without served guidance
+
+The `diagnosis` evals give the agent the server's instructions and skills, as Claude
+does. To see what they add, run the same cases without them:
+
+```bash
+EVAL_SERVED_GUIDANCE=off just evals evals/diagnosis
+```
+
+The skill-loading assertion always fails with the guidance off. Compare the answers.
+
 ## current evals
 
 | eval | description | status | issue |
 |------|-------------|--------|-------|
 | **test_agent_checks_global_capacity** | checks whether a batch fits under a named global concurrency limit | ✅ required | - |
 | **test_last_failing_flow_run** | verifies agent can identify and describe the last failing flow run | ✅ implemented | - |
+| **diagnosis/test_finds_the_failed_task** | verifies agent finds the failed task behind a run that only says `1/3 states failed` | ✅ implemented | - |
+| **diagnosis/test_names_the_run_that_holds_the_slot** | verifies agent names the run using a deployment's only slot and ignores a full tag limit | ✅ implemented | - |
+| **diagnosis/test_finds_both_causes** | verifies agent reports a paused queue and a full work pool together | ✅ implemented | - |
 | **test_list_flows** | verifies agent can list flows in the workspace | ✅ implemented | - |
 | **test_flow_run_failure_reason** | verifies agent can identify why a flow run failed | ✅ implemented | [#38](https://github.com/PrefectHQ/prefect-mcp-server/issues/38) |
 | **docs/test_latest_release_notes** | verifies agent can report the current stable Prefect OSS release from authoritative release notes | ✅ implemented | - |
