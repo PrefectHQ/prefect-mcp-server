@@ -5,6 +5,7 @@ from uuid import UUID
 
 import prefect.main  # noqa: F401
 from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
+from prefect.client.schemas.objects import Log
 from prefect.client.schemas.sorting import FlowRunSort, LogSort
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
@@ -27,6 +28,10 @@ LOG_LEVEL_NAMES = {
     40: "ERROR",
     50: "CRITICAL",
 }
+
+
+# The Prefect API rejects larger pages.
+LOG_PAGE_SIZE = 200
 
 
 def get_log_level_name(level: int | None) -> str | None:
@@ -389,11 +394,18 @@ async def get_flow_run_logs(
             # Fetch logs directly
             log_filter = LogFilter(flow_run_id=LogFilterFlowRunId(any_=[parsed_id]))
 
-            logs = await client.read_logs(
-                log_filter=log_filter,
-                limit=limit,
-                sort=LogSort.TIMESTAMP_ASC,
-            )
+            logs: list[Log] = []
+            while len(logs) < limit:
+                page_size = min(limit - len(logs), LOG_PAGE_SIZE)
+                page = await client.read_logs(
+                    log_filter=log_filter,
+                    limit=page_size,
+                    offset=len(logs),
+                    sort=LogSort.TIMESTAMP_ASC,
+                )
+                logs.extend(page)
+                if len(page) < page_size:
+                    break
 
             # Convert to LogEntry format
             log_entries: list[LogEntry] = []

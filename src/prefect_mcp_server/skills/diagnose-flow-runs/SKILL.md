@@ -21,24 +21,29 @@ work pool: `{"id": {"any_": ["<id>"]}}`. The state decides where to look next.
 | Failed | The flow's code raised, or its tasks failed | 2 |
 | Crashed | Something outside the flow's code ended it | 3 |
 | Late, or AwaitingConcurrencySlot | Due to start, but nothing has started it | 4 |
-| Scheduled, start time in the future | Normal. Not a problem | |
+| Scheduled | Usually waiting for its time. Overdue runs become Late | |
 | Pending | Picked up, but the flow hasn't begun | 3 |
 | Running for far too long | Working, waiting, or dead without reporting it | 5 |
 | Paused or Suspended | Waiting for someone to resume it | 5 |
+| Cancelling | Asked to stop, but hasn't yet. It can still hold a slot | 5 |
 | Cancelled | A person, an automation or a concurrency limit stopped it | 4 |
+
+If the run you expected doesn't exist, query its deployment with `get_deployments`.
+A `paused` deployment, or one with no `active` schedule, creates no scheduled runs.
 
 Late is a state name, not a type. Filter with `{"state": {"name": {"any_": ["Late"]}}}`.
 
 ## 2. Failed
 
 1. Read `state_message`. An exception there is often the whole answer.
-2. If it only counts failures, such as `1/3 states failed`, the cause is in a task.
+2. If it only counts failures, such as `2/5 states failed`, the cause is in a task.
    Call `get_task_runs` with
    `{"flow_run_id": {"any_": ["<id>"]}, "state": {"type": {"any_": ["FAILED", "CRASHED"]}, "name": null}}`
    and read each `state_message`. The earliest failure usually caused the others.
 3. Read the logs for what led up to it. `get_flow_run_logs` returns the oldest
    entries first, so when `truncated` is true the error is probably missing. Ask
-   again with a higher `limit`, up to 1000.
+   again with a higher `limit`, up to 1000. If that's still truncated, rely on the
+   state messages and say that you couldn't see the end of the logs.
 4. Compare it with earlier runs of the deployment. A run that used to pass points to
    a change in code, data or credentials. One that always failed points to its setup.
 
@@ -48,8 +53,8 @@ The flow's code is rarely at fault. Look at what runs it.
 
 - Read `state_message` and the last logs. Look for an exit code, an out-of-memory
   kill, an image that can't be pulled, or a missing module or file.
-- No flow logs at all means that it died before the flow began: check the
-  deployment's image, entrypoint, pull steps and `job_variables`.
+- No logs from the flow itself suggests that it died before the flow began. Check
+  the deployment's image, entrypoint, pull steps and `job_variables`.
 - If several runs crashed together, suspect the shared worker, node or network.
 - The tools can't see the infrastructure itself. If Prefect doesn't record the
   cause, say so and name what to check there, such as the pod's or task's events.
@@ -66,13 +71,18 @@ apply at once.
    `:managed` have no workers, so zero is normal for them.
 3. **Concurrency limits on the deployment, the work pool and the work queue.** Any
    of them can hold a run back.
-   - Count what occupies a limit. List runs that are `RUNNING` or `PENDING` with
-     `{"state": {"type": {"any_": ["RUNNING", "PENDING"]}}}`, and add
-     `"deployment_id": {"any_": ["<id>"]}` for a deployment's limit.
-   - Don't use `active_slots` from `get_dashboard` for these limits. It always
-     reads 0. The deployment's own `global_concurrency_limit` has the real number.
-   - If a limit is full, check how long its runs have been going. One dead run can
-     hold a slot for days. Name that run, because it is the thing to fix.
+   - **A deployment's limit:** `global_concurrency_limit` on the deployment has the
+     real `active_slots`. If it's below the limit, this isn't the cause. If it's
+     full, find the runs using it with
+     `{"deployment_id": {"any_": ["<id>"]}, "state": {"type": {"any_": ["RUNNING", "PENDING", "CANCELLING"]}}}`.
+   - **A pool's or queue's limit:** `get_dashboard` always shows 0 `active_slots` for
+     these, so count the runs yourself. List them with
+     `{"state": {"type": {"any_": ["RUNNING", "PENDING"]}}}` and match
+     `work_pool_name` and `work_queue_name`.
+   - These lists are newest first. If `truncated` is true, the oldest runs are missing.
+     Raise `limit`, or add `"start_time": {"before_": "<a day ago>"}` to see them.
+   - Name the runs using a full limit, and how long they've been going. One that
+     should have ended long ago is probably the thing to fix.
    - A deployment limit of 0 blocks every run. With the `CANCEL_NEW` strategy, extra
      runs become Cancelled instead of waiting.
 

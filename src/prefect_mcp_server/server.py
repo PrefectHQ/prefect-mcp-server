@@ -87,6 +87,10 @@ _configure_logfire()
 PACKAGE_DIR = Path(__file__).parent
 # One text for clients that show server instructions and those that only call tools.
 ORIENTATION = (PACKAGE_DIR / "orientation.md").read_text(encoding="utf-8").strip()
+SKILLS_DIR = PACKAGE_DIR / "skills"
+SKILL_URIS = frozenset(
+    f"skill://{path.parent.name}/SKILL.md" for path in SKILLS_DIR.glob("*/SKILL.md")
+)
 
 WorkspaceId = Annotated[
     UUID,
@@ -812,7 +816,7 @@ def build_prefect_mcp_server(
 ) -> FastMCP:
     """Build a Prefect MCP server from shared tools and optional Cloud adapters."""
     server = FastMCP(name, instructions=ORIENTATION, auth=auth_provider)
-    server.add_provider(SkillsDirectoryProvider(PACKAGE_DIR / "skills"))
+    server.add_provider(SkillsDirectoryProvider(SKILLS_DIR))
     server.custom_route(
         "/.well-known/openai-apps-challenge",
         methods=["GET"],
@@ -829,7 +833,7 @@ def build_prefect_mcp_server(
     names = frozenset(tool.__name__ for tool in known_tools)
     if include_docs_proxy:
         names |= {"docs_search_prefect", "docs_get_release_notes"}
-    ToolTelemetryMiddleware(names).install(server)
+    ToolTelemetryMiddleware(names, SKILL_URIS).install(server)
     server.add_middleware(PrefectAuthMiddleware())
     server.add_middleware(
         FeatureFlagMiddleware(

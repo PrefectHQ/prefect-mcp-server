@@ -2,13 +2,12 @@
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from prefect import flow, task
 from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.actions import (
-    GlobalConcurrencyLimitCreate,
     GlobalConcurrencyLimitUpdate,
     LogCreate,
     WorkPoolCreate,
@@ -65,7 +64,8 @@ async def failed_task_behind_a_count(
     started = datetime.now(UTC) - timedelta(minutes=10)
     messages = [(30, "Warehouse connection timed out, retrying (attempt 1 of 3)")]
     messages += [(20, "Connected to the warehouse")]
-    messages += [(20, f"Copied customer batch {n} of 150") for n in range(1, 151)]
+    # More than one page of the logs API, which returns the oldest first.
+    messages += [(20, f"Copied customer batch {n} of 450") for n in range(1, 451)]
     messages += [(40, "Finished in state Failed('1/3 states failed.')")]
     await prefect_client.create_logs(
         LogCreate(
@@ -99,9 +99,16 @@ async def running_run_holds_the_only_slot(
         tags=["warehouse"],
         concurrency_limit=1,
     )
-    await prefect_client.create_global_concurrency_limit(
-        GlobalConcurrencyLimitCreate(name="tag:warehouse", limit=1, active_slots=1)
+    await prefect_client.create_concurrency_limit("warehouse", concurrency_limit=1)
+    # A task run in some other flow is using the tag's only slot.
+    response = await prefect_client.request(
+        "POST",
+        "/concurrency_limits/increment",
+        json={"names": ["warehouse"], "task_run_id": str(uuid4())},
     )
+    response.raise_for_status()
+    tag_limit = await prefect_client.read_concurrency_limit_by_tag("warehouse")
+    assert len(tag_limit.active_slots) == 1
     await _create_run(prefect_client, deployment_id, "amber-otter", Running())
     for name in ("brisk-heron", "calm-lynx", "dusty-wren"):
         await _create_run(prefect_client, deployment_id, name, Late())

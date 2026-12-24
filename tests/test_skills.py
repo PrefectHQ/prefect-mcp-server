@@ -8,12 +8,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.skills.client import SkillsClientExtension
 from mcp_types import TextResourceContents
-from prefect.client.schemas.filters import (
-    DeploymentFilter,
-    FlowRunFilter,
-    TaskRunFilter,
-    WorkPoolFilter,
-)
+from prefect.client.schemas.filters import FlowRunFilter, TaskRunFilter
 
 from prefect_mcp_server.server import (
     ADDITIONAL_CLOUD_READ_TOOLS,
@@ -76,19 +71,20 @@ async def test_skill_names_real_tools(skill_text: str):
 
 
 async def test_skill_filters_are_valid(skill_text: str):
-    """An agent copies these filters, so each must pass a tool's validation."""
+    """An agent copies these filters, so the tool each is for must accept it."""
     text = skill_text.replace("<id>", str(uuid4()))
+    text = text.replace("<a day ago>", "2026-01-01T00:00:00Z")
     filters = [json.loads(f) for f in re.findall(r"`(\{.*?\})`", text, re.S)]
-    models = (FlowRunFilter, TaskRunFilter, DeploymentFilter, WorkPoolFilter)
+    (start_time,) = re.findall(r'`("start_time": .*?)`', text)
+    filters.append(json.loads(f"{{{start_time}}}"))
 
-    def accepted(filter: dict) -> bool:
-        for model in models:
-            try:
-                model.model_validate(filter, extra="forbid")
-                return True
-            except ValueError:
-                pass
-        return False
-
-    assert len(filters) == 4
-    assert all(accepted(f) for f in filters)
+    models = [
+        FlowRunFilter,  # one run by ID
+        FlowRunFilter,  # Late runs
+        TaskRunFilter,  # failed tasks
+        FlowRunFilter,  # runs using a deployment's limit
+        FlowRunFilter,  # runs using a pool's or queue's limit
+        FlowRunFilter,  # older runs
+    ]
+    for model, filter in zip(models, filters, strict=True):
+        model.model_validate(filter, extra="forbid")
