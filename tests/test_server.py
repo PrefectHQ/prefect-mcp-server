@@ -22,7 +22,6 @@ def test_logfire_configures_service_name_and_sampling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configure_calls = []
-    instrument_calls = []
     suppressed_scopes = []
     sampling = object()
     sampling_calls = []
@@ -35,9 +34,10 @@ def test_logfire_configures_service_name_and_sampling(
         server.logfire, "configure", lambda **kwargs: configure_calls.append(kwargs)
     )
     monkeypatch.setattr(
-        server.logfire, "instrument_mcp", lambda: instrument_calls.append(True)
+        server.logfire,
+        "suppress_scopes",
+        lambda *scopes: suppressed_scopes.extend(scopes),
     )
-    monkeypatch.setattr(server.logfire, "suppress_scopes", suppressed_scopes.append)
 
     server._configure_logfire()
 
@@ -52,6 +52,7 @@ def test_logfire_configures_service_name_and_sampling(
             "token": settings.logfire.token,
             "sampling": sampling,
             "scrubbing": server.MCP_SCRUBBING,
+            "distributed_tracing": True,
         }
     ]
     assert sampling_calls == [
@@ -62,8 +63,7 @@ def test_logfire_configures_service_name_and_sampling(
             "background_rate": settings.logfire.sampling_background_rate,
         }
     ]
-    assert suppressed_scopes == ["fastmcp"]
-    assert instrument_calls == [True]
+    assert suppressed_scopes == ["fastmcp", "mcp-python-sdk"]
 
 
 async def test_server_has_expected_capabilities(prefect_mcp_server: FastMCP) -> None:

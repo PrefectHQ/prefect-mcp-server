@@ -69,14 +69,15 @@ def _configure_logfire() -> None:
         token=settings.logfire.token,
         sampling=sampling,
         scrubbing=MCP_SCRUBBING,
+        # Continue the trace of a client that sends one, without a warning.
+        distributed_tracing=True,
         advanced=logfire.AdvancedOptions(exception_callback=scrub_mcp_exception),
         # stdout carries the stdio transport's JSON-RPC stream.
         console=logfire.ConsoleOptions(output=sys.stderr),
     )
-    # FastMCP's duplicate client/server spans copy raw errors into status
-    # descriptions, outside Logfire's scrubber. Keep the SDK request spans.
-    logfire.suppress_scopes("fastmcp")
-    logfire.instrument_mcp()
+    # FastMCP and MCP SDK spans copy raw errors into status descriptions,
+    # outside Logfire's scrubber. ToolTelemetryMiddleware records safe ones.
+    logfire.suppress_scopes("fastmcp", "mcp-python-sdk")
 
 
 _configure_logfire()
@@ -829,7 +830,7 @@ def build_prefect_mcp_server(
     names = frozenset(tool.__name__ for tool in known_tools)
     if include_docs_proxy:
         names |= {"docs_search_prefect", "docs_get_release_notes"}
-    server.add_middleware(ToolTelemetryMiddleware(names))
+    ToolTelemetryMiddleware(names).install(server)
     server.add_middleware(PrefectAuthMiddleware())
     server.add_middleware(
         FeatureFlagMiddleware(

@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 from fastmcp.client import Client
-from mcp.types import TextContent
+from mcp_types import TextContent
 from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.actions import ArtifactCreate
 from prefect.client.schemas.objects import Artifact
@@ -109,11 +109,11 @@ async def test_artifact_detail_size_is_bounded_in_both_mcp_representations(
             "get_artifacts", {"artifact_id": str(item.id)}
         )
 
-    assert not result.isError and result.structuredContent
+    assert not result.is_error and result.structured_content
     (content,) = result.content
     assert isinstance(content, TextContent)
-    assert json.loads(content.text) == result.structuredContent
-    (detail,) = result.structuredContent["artifacts"]
+    assert json.loads(content.text) == result.structured_content
+    (detail,) = result.structured_content["artifacts"]
     assert (
         len(json.dumps(detail, ensure_ascii=False, separators=(",", ":")).encode())
         <= 16 * 1024

@@ -9,14 +9,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 import logfire
-import mcp.types as mt
+import mcp_types as mt
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.testing import TestExporter
-from mcp.shared.exceptions import McpError
+from mcp.shared.exceptions import MCPError
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.trace import INVALID_SPAN, StatusCode
 
@@ -150,7 +150,12 @@ async def _exercise_server():
             assert unexpected.is_error
             unknown = await client.call_tool("unknown_tool", {}, raise_on_error=False)
             assert unknown.is_error
-            with pytest.raises(McpError):
+            with pytest.raises(MCPError):
+                await client.session.send_request(
+                    mt.Request(method="mcp-fixture-method", params=None),
+                    mt.EmptyResult,
+                )
+            with pytest.raises(MCPError):
                 await client.call_tool("get_flows", {}, timeout=5)
 
     # Direct server calls must not label or change the status of a caller's span.
@@ -191,6 +196,8 @@ async def _exercise_server():
         (None, "unknown_tool", StatusCode.ERROR),
         ("get_flows", "cancelled", StatusCode.ERROR),
     ]
+
+    assert "MCP server handle request: <unknown>" in [s.name for s in finished]
 
     app = next(s for s in finished if s.name == "application")
     assert "gen_ai.tool.name" not in (app.attributes or {})
