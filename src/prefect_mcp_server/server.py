@@ -266,6 +266,13 @@ async def get_flow_runs(
     limit: Annotated[
         int, Field(description="Maximum number of flow runs to return", ge=1, le=200)
     ] = 50,
+    flow_filter: Annotated[
+        dict[str, Any] | None,
+        Field(
+            description="Filter the parent flows by FlowFilter fields such as id or name. Combined with the flow-run filter.",
+            examples=[{"name": {"any_": ["my-flow"]}}],
+        ),
+    ] = None,
 ) -> FlowRunsResult:
     """Get flow runs with optional filters.
 
@@ -286,11 +293,13 @@ async def get_flow_runs(
     Examples:
         - List recent runs: get_flow_runs()
         - Get specific run: get_flow_runs(filter={"id": {"any_": ["<flow-run-id>"]}})
+        - Runs for a flow: get_flow_runs(flow_filter={"name": {"any_": ["my-flow"]}})
         - Failed runs: get_flow_runs(filter={"state": {"type": {"any_": ["FAILED"]}}})
         - Production runs: get_flow_runs(filter={"tags": {"all_": ["production"]}})
     """
     return await _prefect_client.get_flow_runs(
         filter=filter,
+        flow_filter=flow_filter,
         limit=limit,
         workspace_id=workspace_id,
     )
