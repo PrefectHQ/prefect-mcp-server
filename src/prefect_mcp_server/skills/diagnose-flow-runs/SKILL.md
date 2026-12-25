@@ -78,12 +78,12 @@ all five questions before you reply, even when the first one seems to explain it
    `{"deployment_id": {"any_": ["<id>"]}, "state": {"type": {"any_": ["RUNNING", "PENDING", "CANCELLING"]}}}`.
    A limit of 0 blocks every run. With the `CANCEL_NEW` strategy, extra runs become
    Cancelled instead of waiting.
-5. **Is the pool's or queue's limit full?** If either has a `concurrency_limit`, count
-   the runs using it. Runs of every deployment in the pool share it. `get_flow_runs`
-   has no filter for the work pool, so list them all with
-   `{"state": {"type": {"any_": ["RUNNING", "PENDING"]}}}` and count the ones whose
-   `work_pool_name` or `work_queue_name` matches. Never use `active_slots` from
-   `get_dashboard` here. It shows 0 for these limits even when they're full.
+5. **Is the pool's or queue's limit full?** In the `get_work_pools` result, compare
+   `active_slots` with `concurrency_limit` for the pool and for the run's queue. Runs
+   of every deployment in the pool share its limit. If it's full, find the runs using
+   it: `get_flow_runs` has no filter for the work pool, so list them all with
+   `{"state": {"type": {"any_": ["RUNNING", "PENDING"]}}}` and pick the ones whose
+   `work_pool_name` or `work_queue_name` matches.
 
 Name the runs that fill a limit, and how long they've been going. One that should have
 ended long ago is probably the thing to fix. These lists are newest first, so if
