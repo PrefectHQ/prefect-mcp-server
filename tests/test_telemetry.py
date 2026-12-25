@@ -9,16 +9,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 import logfire
-import mcp.types as mt
+import mcp_types as mt
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.testing import TestExporter
-from mcp.shared.exceptions import McpError
+from mcp.shared.exceptions import MCPError
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.trace import INVALID_SPAN, StatusCode
+
+SKILL_URI = "skill://diagnose-flow-runs/SKILL.md"
 
 
 def test_mcp_telemetry(tmp_path: Path, capfd: pytest.CaptureFixture[str]):
@@ -150,7 +152,15 @@ async def _exercise_server():
             assert unexpected.is_error
             unknown = await client.call_tool("unknown_tool", {}, raise_on_error=False)
             assert unknown.is_error
-            with pytest.raises(McpError):
+            await client.read_resource(SKILL_URI)
+            with pytest.raises(MCPError):
+                await client.read_resource("skill://mcp-fixture-skill/SKILL.md")
+            with pytest.raises(MCPError):
+                await client.session.send_request(
+                    mt.Request(method="mcp-fixture-method", params=None),
+                    mt.EmptyResult,
+                )
+            with pytest.raises(MCPError):
                 await client.call_tool("get_flows", {}, timeout=5)
 
     # Direct server calls must not label or change the status of a caller's span.
@@ -190,6 +200,23 @@ async def _exercise_server():
         ("get_flows", "tool_error", StatusCode.ERROR),
         (None, "unknown_tool", StatusCode.ERROR),
         ("get_flows", "cancelled", StatusCode.ERROR),
+    ]
+
+    # Skill use is countable. Clients asking for what isn't here is not a fault.
+    others = [
+        (
+            span.name.removeprefix("MCP server handle request: "),
+            (span.attributes or {}).get("mcp.resource.uri"),
+            (span.attributes or {}).get("error.type"),
+            span.status.status_code,
+        )
+        for span in finished
+        if span.name.startswith("MCP server") and not span.name.endswith("tools/call")
+    ]
+    assert others[-3:] == [
+        ("resources/read", SKILL_URI, None, StatusCode.UNSET),
+        ("resources/read", None, "invalid_request", StatusCode.UNSET),
+        ("<unknown>", None, "invalid_request", StatusCode.UNSET),
     ]
 
     app = next(s for s in finished if s.name == "application")

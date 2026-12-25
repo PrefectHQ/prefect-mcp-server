@@ -3,7 +3,18 @@
 from typing import Any
 from uuid import UUID
 
-from httpx import HTTPStatusError
+from httpx import HTTPError, HTTPStatusError
+from prefect.client.orchestration import PrefectClient
+from prefect.client.schemas.filters import (
+    FlowRunFilter,
+    FlowRunFilterState,
+    FlowRunFilterStateType,
+    WorkPoolFilter,
+    WorkPoolFilterId,
+    WorkQueueFilter,
+    WorkQueueFilterId,
+)
+from prefect.client.schemas.objects import StateType, WorkPool
 from prefect.exceptions import ObjectNotFound
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
@@ -16,6 +27,86 @@ from prefect_mcp_server.types import (
 )
 
 
+async def count_active_slots(
+    client: PrefectClient, work_pool_id: UUID, work_queue_id: UUID | None = None
+) -> int | None:
+    """Count the runs using a work pool's or queue's concurrency slots.
+
+    Returns None if the count isn't available, because 0 would mean free slots.
+    """
+    try:
+        return await client.count_flow_runs(
+            # The states that Prefect's scheduler counts against these limits.
+            flow_run_filter=FlowRunFilter(
+                state=FlowRunFilterState(
+                    type=FlowRunFilterStateType(
+                        any_=[StateType.PENDING, StateType.RUNNING]
+                    )
+                )
+            ),
+            work_pool_filter=WorkPoolFilter(id=WorkPoolFilterId(any_=[work_pool_id])),
+            work_queue_filter=WorkQueueFilter(
+                id=WorkQueueFilterId(any_=[work_queue_id])
+            )
+            if work_queue_id
+            else None,
+        )
+    except HTTPError:
+        return None
+
+
+async def _read_work_pool_detail(
+    client: PrefectClient, work_pool: WorkPool
+) -> WorkPoolDetail:
+    """Add a work pool's queues, workers and used slots to its summary."""
+    work_queues = await client.read_work_queues(work_pool_name=work_pool.name)
+    workers = await client.read_workers_for_work_pool(work_pool_name=work_pool.name)
+    active_worker_count = len([w for w in workers if w.status == "ONLINE"])
+
+    queue_list: list[WorkQueueInfo] = []
+    for queue in work_queues:
+        queue_info: WorkQueueInfo = {
+            "id": str(queue.id),
+            "name": queue.name,
+            "concurrency_limit": queue.concurrency_limit,
+            "priority": queue.priority,
+            "is_paused": queue.is_paused,
+        }
+        if queue.concurrency_limit is not None:
+            queue_info["active_slots"] = await count_active_slots(
+                client, work_pool.id, queue.id
+            )
+        queue_list.append(queue_info)
+
+    detail: WorkPoolDetail = {
+        "id": str(work_pool.id),
+        "name": work_pool.name,
+        "type": work_pool.type,
+        "status": work_pool.status,
+        "is_paused": work_pool.is_paused,
+        "concurrency_limit": work_pool.concurrency_limit,
+        "work_queues": queue_list,
+        "work_queue_count": len(queue_list),
+        "active_workers": active_worker_count,
+        "diagnostic_hints": _work_pool_diagnostic_hints(
+            active_worker_count=active_worker_count,
+            queue_list=queue_list,
+        ),
+        "description": work_pool.description,
+    }
+    if work_pool.concurrency_limit is not None:
+        active_slots = await count_active_slots(client, work_pool.id)
+        detail["active_slots"] = active_slots
+        if active_slots is not None and active_slots >= work_pool.concurrency_limit:
+            detail["diagnostic_hints"] = [
+                f"Work pool '{work_pool.name}' is full: {active_slots} of "
+                f"{work_pool.concurrency_limit} slots are in use. No other run in it "
+                "will start until one ends.",
+                *detail["diagnostic_hints"],
+            ]
+    return detail
+
+
 async def get_work_pool(
     work_pool_name: str,
     workspace_id: UUID | None = None,
@@ -26,46 +117,7 @@ async def get_work_pool(
             # Get work pool details
             work_pool = await client.read_work_pool(work_pool_name=work_pool_name)
 
-            # Get work queues for this pool
-            work_queues = await client.read_work_queues(work_pool_name=work_pool_name)
-
-            # Get worker count (workers polling this pool)
-            workers = await client.read_workers_for_work_pool(
-                work_pool_name=work_pool_name
-            )
-            active_worker_count = len([w for w in workers if w.status == "ONLINE"])
-
-            # Build work queue info list with concurrency details
-            queue_list: list[WorkQueueInfo] = []
-            for queue in work_queues:
-                queue_info: WorkQueueInfo = {
-                    "id": str(queue.id),
-                    "name": queue.name,
-                    "concurrency_limit": queue.concurrency_limit,
-                    "priority": queue.priority,
-                    "is_paused": queue.is_paused,
-                }
-                queue_list.append(queue_info)
-
-            diagnostic_hints = _work_pool_diagnostic_hints(
-                active_worker_count=active_worker_count,
-                queue_list=queue_list,
-            )
-
-            # Build detailed work pool info
-            work_pool_detail: WorkPoolDetail = {
-                "id": str(work_pool.id),
-                "name": work_pool.name,
-                "type": work_pool.type,
-                "status": work_pool.status,
-                "is_paused": work_pool.is_paused,
-                "concurrency_limit": work_pool.concurrency_limit,
-                "work_queues": queue_list,
-                "work_queue_count": len(queue_list),
-                "active_workers": active_worker_count,
-                "diagnostic_hints": diagnostic_hints,
-                "description": work_pool.description,
-            }
+            work_pool_detail = await _read_work_pool_detail(client, work_pool)
 
             return {
                 "success": True,
@@ -106,8 +158,6 @@ async def get_work_pools(
 
     try:
         async with get_prefect_client(workspace_id=workspace_id) as client:
-            from prefect.client.schemas.filters import WorkPoolFilter
-
             # Build filter from JSON if provided
             work_pool_filter = None
             if filter:
@@ -123,48 +173,8 @@ async def get_work_pools(
             work_pool_list: list[WorkPoolDetail] = []
             for work_pool in work_pools:
                 if detail:
-                    # Full detail: fetch workers and queues per pool
-                    workers = await client.read_workers_for_work_pool(
-                        work_pool_name=work_pool.name
-                    )
-                    active_worker_count = len(
-                        [w for w in workers if w.status == "ONLINE"]
-                    )
-
-                    work_queues = await client.read_work_queues(
-                        work_pool_name=work_pool.name
-                    )
-
-                    queue_list: list[WorkQueueInfo] = []
-                    for queue in work_queues:
-                        queue_info: WorkQueueInfo = {
-                            "id": str(queue.id),
-                            "name": queue.name,
-                            "concurrency_limit": queue.concurrency_limit,
-                            "priority": queue.priority,
-                            "is_paused": queue.is_paused,
-                        }
-                        queue_list.append(queue_info)
-
-                    diagnostic_hints = _work_pool_diagnostic_hints(
-                        active_worker_count=active_worker_count,
-                        queue_list=queue_list,
-                    )
-
                     work_pool_list.append(
-                        {
-                            "id": str(work_pool.id),
-                            "name": work_pool.name,
-                            "type": work_pool.type,
-                            "status": work_pool.status,
-                            "is_paused": work_pool.is_paused,
-                            "concurrency_limit": work_pool.concurrency_limit,
-                            "work_queues": queue_list,
-                            "work_queue_count": len(queue_list),
-                            "active_workers": active_worker_count,
-                            "diagnostic_hints": diagnostic_hints,
-                            "description": work_pool.description,
-                        }
+                        await _read_work_pool_detail(client, work_pool)
                     )
                 else:
                     # Compact: skip per-pool API calls, just include summary.
@@ -208,7 +218,14 @@ def _work_pool_diagnostic_hints(
             hints.append(
                 f"Work queue '{queue['name']}' is paused; runs assigned to it will not start."
             )
-        if queue["concurrency_limit"] is not None:
+        limit, active_slots = queue["concurrency_limit"], queue.get("active_slots")
+        if limit is not None and active_slots is not None:
+            if active_slots >= limit:
+                hints.append(
+                    f"Work queue '{queue['name']}' is full: {active_slots} of {limit} "
+                    "slots are in use. No other run in it will start until one ends."
+                )
+        elif limit is not None:
             if active_worker_count > 0:
                 hints.append(
                     f"Work queue '{queue['name']}' has concurrency_limit={queue['concurrency_limit']}. "

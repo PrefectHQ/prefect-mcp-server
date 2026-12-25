@@ -65,8 +65,8 @@ async def test_optional_cloud_reads_require_cloud(
                 assert result.is_error
                 continue
             tool = tools[fn.__name__]
-            assert tool.annotations and tool.annotations.readOnlyHint
-            assert tool.annotations.destructiveHint is False
+            assert tool.annotations and tool.annotations.read_only_hint
+            assert tool.annotations.destructive_hint is False
             for other in tools:
                 if other != tool.name:
                     assert other not in (tool.description or "")
@@ -83,8 +83,8 @@ async def test_optional_reads_do_not_enable_execution_plans(
     assert "execution_plans_publish" not in tools
     for item in ADDITIONAL_READ_TOOLS:
         annotations = tools[item.__name__].annotations
-        assert annotations and annotations.readOnlyHint
-        assert annotations.destructiveHint is False
+        assert annotations and annotations.read_only_hint
+        assert annotations.destructive_hint is False
 
 
 async def test_telemetry_labels_both_groups_of_optional_reads(

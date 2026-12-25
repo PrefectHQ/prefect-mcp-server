@@ -3,43 +3,57 @@
 import logging
 from asyncio import CancelledError
 from contextvars import ContextVar
+from typing import Any
 
-import mcp.types as mt
+import logfire
+import mcp_types as mt
+from fastmcp import FastMCP
 from fastmcp.exceptions import NotFoundError, ToolError, ValidationError
-from fastmcp.server.low_level import MiddlewareServerSession
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.types import ExceptionCallbackHelper
-from mcp.server.lowlevel.server import request_ctx
+from mcp.server.context import CallNext as RequestCallNext
+from mcp.server.context import HandlerResult, ServerRequestContext
+from mcp.shared.exceptions import MCPError
+from mcp_types.methods import SPEC_CLIENT_METHODS
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import Span, StatusCode, get_current_span
 from pydantic import ValidationError as PydanticValidationError
 
+_logfire = logfire.with_settings(custom_scope_suffix="mcp")
+
+KNOWN_METHODS = SPEC_CLIENT_METHODS | {"skills/list", "skills/get"}
+CLIENT_ERROR_CODES = {
+    mt.INVALID_REQUEST,
+    mt.METHOD_NOT_FOUND,
+    mt.INVALID_PARAMS,
+}
+
 # The FastMCP logger is process-wide, but calls belong to individual tasks.
 # None means the record came from outside this server's tool middleware.
 _current_tool: ContextVar[str | None] = ContextVar("prefect_mcp_tool", default=None)
+# Tool names of the server handling the current request, for the same reason.
+_serving: ContextVar[frozenset[str] | None] = ContextVar(
+    "prefect_mcp_serving", default=None
+)
 
 
-def _scrub_tool_arguments(record: logging.LogRecord) -> bool:
+def _scrub_request_arguments(record: logging.LogRecord) -> bool:
     if record.levelno != logging.DEBUG or not isinstance(record.msg, str):
         return True
-    # FastMCP logs the raw arguments before entering middleware. The SDK
-    # request already identifies the server, even if two share a name.
-    request = request_ctx.get(None)
-    if request is None or not isinstance(request.session, MiddlewareServerSession):
+    names = _serving.get()
+    before, called, handler = record.msg.partition("Handler called: ")
+    if names is None or not called or not record.args:
         return True
-    server = request.session.fastmcp
-    if record.msg != f"[{server.name}] Handler called: call_tool %s with %s":
-        return True
-    for middleware in server.middleware:
-        if isinstance(middleware, ToolTelemetryMiddleware):
-            args = record.args
-            name = args[0] if isinstance(args, tuple) and args else None
-            if not isinstance(name, str) or name not in middleware.names:
-                name = "<unknown>"
-            record.msg = "[%s] Handler called: call_tool %s"
-            record.args = (server.name, name)
-            break
+    # Everything after the handler's own name comes from the client.
+    handler = handler.split()[0]
+    name = record.args[0] if isinstance(record.args, tuple) else None
+    if handler != "call_tool":
+        record.msg, record.args = f"{before}{called}{handler}", ()
+    else:
+        known = isinstance(name, str) and name in names
+        record.msg = f"{before}{called}{handler} %s"
+        record.args = (name if known else "<unknown>",)
     return True
 
 
@@ -83,6 +97,13 @@ def _record_error(span: Span, exc: BaseException) -> None:
     span.set_status(StatusCode.ERROR)
 
 
+def _is_client_mistake(method: str | None, exc: Exception) -> bool:
+    """Clients probe for optional features, which isn't a fault in this server."""
+    if isinstance(exc, MCPError):
+        return exc.error.code in CLIENT_ERROR_CODES
+    return method != "tools/call"
+
+
 def scrub_mcp_exception(helper: ExceptionCallbackHelper) -> None:
     """Exceptions escaping the SDK can include payloads in both events and status."""
     if _is_mcp_span(helper.span):
@@ -90,15 +111,69 @@ def scrub_mcp_exception(helper: ExceptionCallbackHelper) -> None:
         _record_error(helper.span, helper.exception)
 
 
-class ToolTelemetryMiddleware(Middleware):
-    """Add safe tool metadata to the existing Logfire MCP request span."""
+def _requested_uri(message: Any) -> str:
+    """Read the URI from a typed request or from raw parameters."""
+    uri = message.get("uri") if isinstance(message, dict) else None
+    return str(uri or getattr(message, "uri", ""))
 
-    def __init__(self, names: frozenset[str]):
+
+class ToolTelemetryMiddleware(Middleware):
+    """Trace each MCP request with safe metadata only.
+
+    FastMCP's own request spans carry raw errors, client-supplied names and user
+    IDs, so the server suppresses them and this middleware records its own.
+    """
+
+    def __init__(self, names: frozenset[str], skill_uris: frozenset[str] = frozenset()):
         self.names = names
+        self.skill_uris = skill_uris
         logging.getLogger("fastmcp.server.server").addFilter(_scrub_tool_errors)
         logging.getLogger("fastmcp.server.mixins.mcp_operations").addFilter(
-            _scrub_tool_arguments
+            _scrub_request_arguments
         )
+
+    def install(self, server: FastMCP) -> None:
+        """Add this middleware, and mark requests before FastMCP logs them."""
+        server.add_middleware(self)
+        # FastMCP logs raw arguments before its own middleware runs.
+        server._mcp_server.middleware.insert(0, self._mark_request)
+
+    async def _mark_request(
+        self, ctx: ServerRequestContext, call_next: RequestCallNext
+    ) -> HandlerResult:
+        token = _serving.set(self.names)
+        try:
+            return await call_next(ctx)
+        finally:
+            _serving.reset(token)
+
+    async def on_request(
+        self,
+        context: MiddlewareContext[mt.Request],
+        call_next: CallNext[mt.Request, Any],
+    ) -> Any:
+        if _serving.get() is None:
+            # A direct server call, not a client request.
+            return await call_next(context)
+        # Unroutable methods are arbitrary client input.
+        method = context.method
+        if method not in KNOWN_METHODS:
+            method = "<unknown>"
+        # Logfire would name the span after the template of an inline f-string.
+        name = f"MCP server handle request: {method}"
+        uri = _requested_uri(context.message)
+        with _logfire.span(name, **{"mcp.method.name": method}) as span:
+            if uri in self.skill_uris:
+                span.set_attribute("mcp.resource.uri", uri)
+            try:
+                return await call_next(context)
+            except (MCPError, NotFoundError, PydanticValidationError) as exc:
+                if not _is_client_mistake(context.method, exc):
+                    raise
+                # Raise it outside the span, or tail sampling keeps every one.
+                span.set_attribute("error.type", "invalid_request")
+                rejected = exc
+        raise rejected
 
     async def on_call_tool(
         self,

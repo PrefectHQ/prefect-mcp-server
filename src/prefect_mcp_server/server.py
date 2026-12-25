@@ -1,6 +1,9 @@
 """Prefect MCP Server - Clean implementation following FastMCP patterns."""
 
+import inspect
+import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -10,7 +13,8 @@ from fastmcp import FastMCP
 from fastmcp.server import create_proxy
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.providers.proxy import ProxyClient
-from mcp.types import ToolAnnotations
+from fastmcp.skills.provider import SkillsDirectoryProvider
+from mcp_types import ToolAnnotations
 from prefect.client.base import ServerType, determine_server_type
 from prefect.types import Name
 from prefect.types.names import VariableName
@@ -67,15 +71,26 @@ def _configure_logfire() -> None:
         token=settings.logfire.token,
         sampling=sampling,
         scrubbing=MCP_SCRUBBING,
+        # Continue the trace of a client that sends one, without a warning.
+        distributed_tracing=True,
         advanced=logfire.AdvancedOptions(exception_callback=scrub_mcp_exception),
+        # stdout carries the stdio transport's JSON-RPC stream.
+        console=logfire.ConsoleOptions(output=sys.stderr),
     )
-    # FastMCP's duplicate client/server spans copy raw errors into status
-    # descriptions, outside Logfire's scrubber. Keep the SDK request spans.
-    logfire.suppress_scopes("fastmcp")
-    logfire.instrument_mcp()
+    # FastMCP and MCP SDK spans copy raw errors into status descriptions,
+    # outside Logfire's scrubber. ToolTelemetryMiddleware records safe ones.
+    logfire.suppress_scopes("fastmcp", "mcp-python-sdk")
 
 
 _configure_logfire()
+
+PACKAGE_DIR = Path(__file__).parent
+# One text for clients that show server instructions and those that only call tools.
+ORIENTATION = (PACKAGE_DIR / "orientation.md").read_text(encoding="utf-8").strip()
+SKILLS_DIR = PACKAGE_DIR / "skills"
+SKILL_URIS = frozenset(
+    f"skill://{path.parent.name}/SKILL.md" for path in SKILLS_DIR.glob("*/SKILL.md")
+)
 
 WorkspaceId = Annotated[
     UUID,
@@ -91,15 +106,7 @@ def orientation() -> str:
     Summarizes supported inspection, documentation, schema, and optional authoring
     capabilities. It does not access or modify Prefect data.
     """
-    return """
-    Default Prefect inspection tools are read-only. For ordinary mutations, use the CLI.
-
-    If experimental execution-plan authoring is enabled, execution_plans_get_schema can retrieve the Cloud-authored document schema, and execution_plans_publish can create and activate execution-plan versions with credentials that have those write permissions.
-
-    Use docs_get_release_notes for the latest or version-specific Prefect OSS release notes. Use docs_search_prefect for other Prefect concepts, usage examples, and best practices.
-
-    Use get_object_schema to get JSON schemas for complex objects like automations.
-    """
+    return ORIENTATION
 
 
 async def get_identity(
@@ -324,6 +331,12 @@ async def get_flow_run_logs(
     limit: Annotated[
         int, Field(description="Maximum number of log entries to return", ge=1, le=1000)
     ] = 100,
+    newest_first: Annotated[
+        bool,
+        Field(
+            description="Return the latest entries, newest first, instead of the oldest"
+        ),
+    ] = False,
     workspace_id: WorkspaceId | None = None,
 ) -> LogsResult:
     """Get execution logs for a flow run.
@@ -331,13 +344,18 @@ async def get_flow_run_logs(
     Retrieves log entries from the flow run execution,
     including timestamps, log levels, and messages.
 
+    Entries are oldest first by default, so a truncated result leaves out the
+    end of the run, where errors usually are. Use newest_first to read it.
+
     Examples:
         - Get logs: get_flow_run_logs(flow_run_id="...")
+        - See how a run ended: get_flow_run_logs(flow_run_id="...", newest_first=True)
         - Get more logs: get_flow_run_logs(flow_run_id="...", limit=500)
     """
     return await _prefect_client.get_flow_run_logs(
         flow_run_id,
         limit=limit,
+        newest_first=newest_first,
         workspace_id=workspace_id,
     )
 
@@ -771,10 +789,20 @@ def tool_annotations(tool: Any, *, read_only: bool) -> ToolAnnotations:
     """Return directory-ready safety annotations for a registered tool."""
     return ToolAnnotations(
         title=tool.__name__.replace("_", " ").title(),
-        readOnlyHint=read_only,
-        openWorldHint=False,
-        destructiveHint=not read_only,
+        read_only_hint=read_only,
+        open_world_hint=False,
+        destructive_hint=not read_only,
     )
+
+
+def add_tool(server: FastMCP, tool: Any, *, read_only: bool) -> None:
+    """Register a tool with its whole docstring as the description."""
+    # FastMCP ends the description at the first docstring section, which would
+    # drop the Examples that show agents the filter syntax.
+    server.tool(
+        annotations=tool_annotations(tool, read_only=read_only),
+        description=inspect.getdoc(tool),
+    )(tool)
 
 
 async def openai_apps_challenge(_: Request) -> Response:
@@ -798,7 +826,8 @@ def build_prefect_mcp_server(
     include_cloud_oauth_tools: bool = False,
 ) -> FastMCP:
     """Build a Prefect MCP server from shared tools and optional Cloud adapters."""
-    server = FastMCP(name, auth=auth_provider)
+    server = FastMCP(name, instructions=ORIENTATION, auth=auth_provider)
+    server.add_provider(SkillsDirectoryProvider(SKILLS_DIR))
     server.custom_route(
         "/.well-known/openai-apps-challenge",
         methods=["GET"],
@@ -815,7 +844,7 @@ def build_prefect_mcp_server(
     names = frozenset(tool.__name__ for tool in known_tools)
     if include_docs_proxy:
         names |= {"docs_search_prefect", "docs_get_release_notes"}
-    server.add_middleware(ToolTelemetryMiddleware(names))
+    ToolTelemetryMiddleware(names, SKILL_URIS).install(server)
     server.add_middleware(PrefectAuthMiddleware())
     server.add_middleware(
         FeatureFlagMiddleware(
@@ -840,7 +869,7 @@ def build_prefect_mcp_server(
         server.mount(docs_proxy, namespace="docs")
 
     for tool in CORE_TOOLS:
-        server.tool(annotations=tool_annotations(tool, read_only=True))(tool)
+        add_tool(server, tool, read_only=True)
 
     # Unregistered tools are unavailable even to clients that cached their names.
     if settings.experimental.additional_tools_enabled:
@@ -861,18 +890,18 @@ def build_prefect_mcp_server(
     # but must not be advertised by the hosted OAuth server.
     if should_include_cloud_tools and not include_cloud_oauth_tools:
         for tool in CLOUD_TOOLS:
-            server.tool(annotations=tool_annotations(tool, read_only=True))(tool)
+            add_tool(server, tool, read_only=True)
 
     if include_cloud_oauth_tools:
         for tool in CLOUD_OAUTH_TOOLS:
-            server.tool(annotations=tool_annotations(tool, read_only=True))(tool)
+            add_tool(server, tool, read_only=True)
 
     for tool in EXECUTION_PLAN_TOOLS:
-        annotations = tool_annotations(
+        add_tool(
+            server,
             tool,
             read_only=tool is not execution_plans.execution_plans_publish,
         )
-        server.tool(annotations=annotations)(tool)
 
     return server
 

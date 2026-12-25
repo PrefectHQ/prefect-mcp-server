@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from typing import Annotated, Any, cast
 from uuid import UUID
 
+from anyio import CancelScope
 from httpx import HTTPStatusError
 from pydantic import Field
 
@@ -363,6 +364,23 @@ async def execution_plans_publish(
             "error": None,
         }
 
+    # A client that disconnects cancels this call, which could otherwise leave a
+    # version that was created but never activated.
+    with CancelScope(shield=True):
+        result = await _persist_execution_plan(
+            flow_id, plan, layout, activate, workspace_id
+        )
+    return result
+
+
+async def _persist_execution_plan(
+    flow_id: UUID,
+    plan: dict[str, Any],
+    layout: dict[str, Any] | None,
+    activate: bool,
+    workspace_id: UUID | None,
+) -> ExecutionPlansPublishResult:
+    """Create a version of a validated plan and activate it if asked."""
     create_body: dict[str, Any] = {"plan": plan}
     if layout is not None:
         create_body["layout"] = layout

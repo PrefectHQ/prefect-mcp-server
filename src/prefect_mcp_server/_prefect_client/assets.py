@@ -1,6 +1,6 @@
 """Cloud asset catalog and flow run lineage."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
@@ -68,7 +68,7 @@ async def get_assets(
         raise ToolError("A page_token is only valid when listing assets.")
     if asset_key is not None and not _safe_key(asset_key):
         raise ToolError("Provide an asset key without credentials or query strings.")
-    until = until or datetime.now(timezone.utc)
+    until = until or datetime.now(UTC)
     since = since or until - timedelta(days=7)
     if since > until:
         raise ToolError("The start of the history window must precede its end.")

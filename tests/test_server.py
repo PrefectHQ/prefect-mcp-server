@@ -1,5 +1,6 @@
 """Tests for Prefect MCP server."""
 
+import sys
 from uuid import UUID
 
 import pytest
@@ -17,11 +18,10 @@ from prefect_mcp_server.settings import settings
 pytestmark = pytest.mark.timeout(30)
 
 
-def test_logfire_instruments_mcp_with_service_name(
+def test_logfire_configures_service_name_and_sampling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configure_calls = []
-    instrument_calls = []
     suppressed_scopes = []
     sampling = object()
     sampling_calls = []
@@ -34,14 +34,16 @@ def test_logfire_instruments_mcp_with_service_name(
         server.logfire, "configure", lambda **kwargs: configure_calls.append(kwargs)
     )
     monkeypatch.setattr(
-        server.logfire, "instrument_mcp", lambda: instrument_calls.append(True)
+        server.logfire,
+        "suppress_scopes",
+        lambda *scopes: suppressed_scopes.extend(scopes),
     )
-    monkeypatch.setattr(server.logfire, "suppress_scopes", suppressed_scopes.append)
 
     server._configure_logfire()
 
     advanced = configure_calls[0].pop("advanced")
     assert advanced.exception_callback is server.scrub_mcp_exception
+    assert configure_calls[0].pop("console").output is sys.stderr
     assert configure_calls == [
         {
             "service_name": settings.logfire.service_name,
@@ -50,6 +52,7 @@ def test_logfire_instruments_mcp_with_service_name(
             "token": settings.logfire.token,
             "sampling": sampling,
             "scrubbing": server.MCP_SCRUBBING,
+            "distributed_tracing": True,
         }
     ]
     assert sampling_calls == [
@@ -60,16 +63,15 @@ def test_logfire_instruments_mcp_with_service_name(
             "background_rate": settings.logfire.sampling_background_rate,
         }
     ]
-    assert suppressed_scopes == ["fastmcp"]
-    assert instrument_calls == [True]
+    assert suppressed_scopes == ["fastmcp", "mcp-python-sdk"]
 
 
 async def test_server_has_expected_capabilities(prefect_mcp_server: FastMCP) -> None:
     """Test that the server exposes expected MCP capabilities."""
     async with Client(prefect_mcp_server) as client:
-        # All resources have been converted to tools
+        # Everything but skills has been converted to tools
         resources = await client.list_resources()
-        assert len(resources) == 0
+        assert all(str(r.uri).startswith("skill://") for r in resources)
 
         # No more resource templates - all converted to tools
         templates = await client.list_resource_templates()
@@ -106,11 +108,13 @@ async def test_all_prefect_tools_declare_submission_annotations(
     for tool in tools:
         assert tool.annotations is not None
         assert tool.annotations.title
-        assert tool.annotations.openWorldHint is False
-        assert tool.annotations.destructiveHint is (
+        assert tool.annotations.open_world_hint is False
+        assert tool.annotations.destructive_hint is (
             tool.name == "execution_plans_publish"
         )
-        assert tool.annotations.readOnlyHint is (tool.name != "execution_plans_publish")
+        assert tool.annotations.read_only_hint is (
+            tool.name != "execution_plans_publish"
+        )
 
 
 async def test_tool_descriptions_do_not_route_between_tools(
@@ -136,6 +140,17 @@ async def test_tool_descriptions_do_not_route_between_tools(
     descriptions = {tool.name: tool.description or "" for tool in tools}
     assert "which Prefect MCP tool to use" not in descriptions["orientation"]
     assert "workspace-scoped tools" not in descriptions["list_authorized_workspaces"]
+
+
+async def test_tool_descriptions_keep_docstring_examples() -> None:
+    server = build_prefect_mcp_server(include_docs_proxy=False)
+
+    async with Client(server) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+
+    description = tools["get_flows"].description or ""
+    assert "Examples:" in description
+    assert "get_flows(filter=" in description
 
 
 def test_openai_apps_challenge_returns_configured_token(

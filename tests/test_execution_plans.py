@@ -1,5 +1,6 @@
 """Tests for execution-plan MCP authoring surface."""
 
+import asyncio
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -680,6 +681,89 @@ async def test_execution_plans_publish_active_validates_creates_and_activates(
             workspace_id=workspace_id,
         ),
     ]
+
+
+@pytest.mark.parametrize("protocol_version", ["2025-11-25", "2026-07-28"])
+async def test_execution_plans_publish_finishes_after_the_client_disconnects(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace_id: UUID,
+    flow_id: UUID,
+    version_id: UUID,
+    valid_execution_plan: dict[str, Any],
+    execution_plan_version: dict[str, Any],
+    protocol_version: str,
+) -> None:
+    monkeypatch.setattr(settings.experimental, "execution_plans_enabled", True)
+    app = build_prefect_mcp_server(include_docs_proxy=False).http_app(
+        stateless_http=True
+    )
+    creating, activated = asyncio.Event(), asyncio.Event()
+
+    async def call_api(method: str, path: str, **_: Any) -> dict[str, Any]:
+        if path.endswith("/validate"):
+            return {"valid": True, "errors": []}
+        if path.endswith("/versions"):
+            creating.set()
+            # Leave time for the disconnect to cancel the call.
+            await asyncio.sleep(0.5)
+            return execution_plan_version
+        assert path.endswith(f"/{version_id}/activate")
+        activated.set()
+        return {"active_version": execution_plan_version}
+
+    params: dict[str, Any] = {
+        "name": "execution_plans_publish",
+        "arguments": {
+            "workspace_id": str(workspace_id),
+            "flow_id": str(flow_id),
+            "plan": valid_execution_plan,
+        },
+    }
+    if protocol_version == "2026-07-28":
+        params["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": protocol_version,
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    body = [{"type": "http.request", "body": json.dumps(request).encode()}]
+
+    async def receive() -> dict[str, Any]:
+        if body:
+            return body.pop()
+        await creating.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_: Any) -> None: ...
+
+    headers = {
+        "host": "127.0.0.1:8000",
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": protocol_version,
+        "mcp-method": "tools/call",
+        "mcp-name": "execution_plans_publish",
+    }
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "query_string": b"",
+        "headers": [(k.encode(), v.encode()) for k, v in headers.items()],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8000),
+    }
+    with patch(
+        "prefect_mcp_server.execution_plans.call_execution_plan_api", new=call_api
+    ):
+        async with app.router.lifespan_context(app):
+            await app(scope, receive, send)
+            async with asyncio.timeout(5):
+                await activated.wait()
 
 
 async def test_execution_plans_publish_validation_failure_skips_persistence(

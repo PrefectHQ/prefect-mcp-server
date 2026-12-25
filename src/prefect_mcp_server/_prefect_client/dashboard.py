@@ -1,12 +1,13 @@
 """Dashboard functionality for Prefect MCP server."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import UUID
 
 from prefect.types import DateTime
 
 from prefect_mcp_server._prefect_client.client import get_prefect_client
+from prefect_mcp_server._prefect_client.work_pools import count_active_slots
 from prefect_mcp_server.types import (
     ConcurrencyLimitInfo,
     DashboardResult,
@@ -32,7 +33,7 @@ async def fetch_dashboard(workspace_id: UUID | None = None) -> DashboardResult:
             # 2. Recent failures that need attention
             # We'll make targeted queries for each instead of fetching everything
 
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
 
             # Get currently running flows
             running_runs = await client.read_flow_runs(
@@ -131,7 +132,9 @@ async def fetch_dashboard(workspace_id: UUID | None = None) -> DashboardResult:
                         {
                             "name": deployment.name,
                             "limit": deployment.concurrency_limit,
-                            "active_slots": 0,  # Not exposed by API
+                            "active_slots": deployment.global_concurrency_limit.active_slots
+                            if deployment.global_concurrency_limit
+                            else None,
                             "type": "deployment",
                             "details": {
                                 "id": str(deployment.id),
@@ -152,7 +155,7 @@ async def fetch_dashboard(workspace_id: UUID | None = None) -> DashboardResult:
                         {
                             "name": pool.name,
                             "limit": pool.concurrency_limit,
-                            "active_slots": 0,  # Not directly exposed
+                            "active_slots": await count_active_slots(client, pool.id),
                             "type": "work_pool",
                             "details": {
                                 "id": str(pool.id),
@@ -169,7 +172,9 @@ async def fetch_dashboard(workspace_id: UUID | None = None) -> DashboardResult:
                                 {
                                     "name": f"{pool.name}/{queue.name}",
                                     "limit": queue.concurrency_limit,
-                                    "active_slots": 0,
+                                    "active_slots": await count_active_slots(
+                                        client, pool.id, queue.id
+                                    ),
                                     "type": "work_queue",
                                     "details": {
                                         "id": str(queue.id),

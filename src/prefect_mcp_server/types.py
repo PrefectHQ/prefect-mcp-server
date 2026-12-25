@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NotRequired
 
 from pydantic import Field
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 
 class GlobalConcurrencyLimitInfo(TypedDict):
@@ -233,6 +233,8 @@ class WorkQueueInfo(TypedDict):
     concurrency_limit: int | None
     priority: int
     is_paused: bool
+    # Runs using the limit's slots, only for a queue that has a limit
+    active_slots: NotRequired[int | None]
 
 
 class WorkPoolDetail(TypedDict):
@@ -244,6 +246,8 @@ class WorkPoolDetail(TypedDict):
     status: str | None
     is_paused: bool
     concurrency_limit: int | None
+    # Runs using the limit's slots, only in full detail for a pool that has a limit
+    active_slots: NotRequired[int | None]
     # Full detail (omitted in compact mode — use status field for worker health)
     active_workers: NotRequired[int]
     work_queues: NotRequired[list[WorkQueueInfo]]
@@ -275,7 +279,7 @@ class ConcurrencyLimitInfo(TypedDict):
 
     name: str
     limit: int
-    active_slots: int
+    active_slots: int | None  # None when the count isn't available
     type: str  # "global", "deployment", "work_pool", or "work_queue"
     details: dict[str, Any] | None  # Additional context (tags, deployment name, etc)
 
