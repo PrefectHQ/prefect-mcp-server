@@ -43,10 +43,9 @@ Late is a state name, not a type. Filter with `{"state": {"name": {"any_": ["Lat
    and read each `state_message`. The earliest failure usually caused the others.
    If that finds nothing, filter by `flow_run_id` alone and read the runs that didn't
    complete. Don't settle for the logs, which often leave the task's error out.
-3. Read the logs for what led up to it. `get_flow_run_logs` returns the oldest
-   entries first, so when `truncated` is true the error is probably missing. Ask
-   again with a higher `limit`, up to 1000. If that's still truncated, rely on the
-   state messages and say that you couldn't see the end of the logs.
+3. Read the logs for what led up to it, starting from the end: call
+   `get_flow_run_logs` with `newest_first: true`. Raise `limit` only if the cause
+   comes earlier than the entries you got.
 4. Compare it with earlier runs of the deployment. A run that used to pass points to
    a change in code, data or credentials. One that always failed points to its setup.
 
@@ -54,7 +53,7 @@ Late is a state name, not a type. Filter with `{"state": {"name": {"any_": ["Lat
 
 The flow's code is rarely at fault. Look at what runs it.
 
-- Read `state_message` and the last logs. Look for an exit code, an out-of-memory
+- Read `state_message` and the last logs, with `newest_first: true`. Look for an exit code, an out-of-memory
   kill, an image that can't be pulled, or a missing module or file.
 - No logs from the flow itself suggests that it died before the flow began. Check
   the deployment's image, entrypoint, pull steps and `job_variables`.

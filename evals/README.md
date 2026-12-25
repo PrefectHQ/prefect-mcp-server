@@ -74,6 +74,7 @@ The skill-loading assertion always fails with the guidance off. Compare the answ
 | **test_agent_checks_global_capacity** | checks whether a batch fits under a named global concurrency limit | ✅ required | - |
 | **test_last_failing_flow_run** | verifies agent can identify and describe the last failing flow run | ✅ implemented | - |
 | **diagnosis/test_finds_the_failed_task** | verifies agent finds the failed task behind a run that only says `1/3 states failed` | ✅ implemented | - |
+| **diagnosis/test_reads_the_end_of_a_long_log** | verifies agent finds a crash's cause at the end of a log too long to return whole | ✅ implemented | - |
 | **diagnosis/test_names_the_run_that_holds_the_slot** | verifies agent names the run using a deployment's only slot and ignores a full tag limit | ✅ implemented | - |
 | **diagnosis/test_finds_both_causes** | verifies agent reports a paused queue and a full work pool together | ✅ implemented | - |
 | **test_list_flows** | verifies agent can list flows in the workspace | ✅ implemented | - |

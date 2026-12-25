@@ -13,7 +13,7 @@ from prefect.client.schemas.actions import (
     WorkPoolCreate,
 )
 from prefect.client.schemas.objects import State
-from prefect.states import Completed, Failed, Late, Running
+from prefect.states import Completed, Crashed, Failed, Late, Running
 from pydantic_ai import Agent
 
 Evaluate = Callable[[str, str], Awaitable[None]]
@@ -79,6 +79,41 @@ async def failed_task_behind_a_count(
     )
     await prefect_client.set_flow_run_state(
         run.id, Failed(message="1/3 states failed."), force=True
+    )
+
+
+@pytest.fixture
+async def crash_explained_at_the_end_of_a_long_log(
+    prefect_mcp_server: object, prefect_client: PrefectClient
+) -> None:
+    """Only the last lines say why, and there are more than one call can return."""
+
+    @flow(name="nightly-export")
+    def nightly_export() -> None: ...
+
+    run = await prefect_client.create_flow_run(nightly_export, name="export-dec-24")
+    started = datetime.now(UTC) - timedelta(minutes=30)
+    messages = [(20, f"Exported page {n} of 1300") for n in range(1, 1301)]
+    messages += [
+        (40, "OSError: [Errno 28] No space left on device: '/data/export.parquet'"),
+        (40, "Process for flow run 'export-dec-24' exited with status code: 1"),
+    ]
+    logs = [
+        LogCreate(
+            name="prefect.flow_runs",
+            level=level,
+            message=message,
+            timestamp=started + timedelta(seconds=i),
+            flow_run_id=run.id,
+        )
+        for i, (level, message) in enumerate(messages)
+    ]
+    for i in range(0, len(logs), 500):
+        await prefect_client.create_logs(logs[i : i + 500])
+    await prefect_client.set_flow_run_state(
+        run.id,
+        Crashed(message="Flow run process exited with non-zero status code 1."),
+        force=True,
     )
 
 
@@ -166,6 +201,21 @@ async def test_finds_the_failed_task(
         """Does the response say that the run failed because the task
         'validate-orders' found that the column 'order_total' was missing from
         orders.csv? Fail it if it blames the warehouse connection timeout.""",
+        result.output,
+    )
+    assert loaded_skills == ["diagnose-flow-runs"]
+
+
+@pytest.mark.usefixtures("crash_explained_at_the_end_of_a_long_log")
+async def test_reads_the_end_of_a_long_log(
+    agent: Agent, loaded_skills: list[str], evaluate_response: Evaluate
+) -> None:
+    async with agent:
+        result = await agent.run("Why did export-dec-24 crash?")
+
+    await evaluate_response(
+        """Does the response say that the run crashed because there was no space left
+        on the device when it wrote /data/export.parquet?""",
         result.output,
     )
     assert loaded_skills == ["diagnose-flow-runs"]

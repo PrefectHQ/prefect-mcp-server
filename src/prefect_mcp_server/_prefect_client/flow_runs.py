@@ -369,6 +369,7 @@ async def get_flow_runs(
 async def get_flow_run_logs(
     flow_run_id: str,
     limit: int = 100,
+    newest_first: bool = False,
     workspace_id: UUID | None = None,
 ) -> LogsResult:
     """Get only the logs for a flow run.
@@ -376,6 +377,7 @@ async def get_flow_run_logs(
     Args:
         flow_run_id: The ID of the flow run
         limit: Maximum number of log entries to return
+        newest_first: Return the latest entries, newest first
 
     Returns:
         LogsResult with just the logs, no flow run details
@@ -394,22 +396,28 @@ async def get_flow_run_logs(
             # Fetch logs directly
             log_filter = LogFilter(flow_run_id=LogFilterFlowRunId(any_=[parsed_id]))
 
-            logs: list[Log] = []
-            while len(logs) < limit:
-                page_size = min(limit - len(logs), LOG_PAGE_SIZE)
+            sort = LogSort.TIMESTAMP_DESC if newest_first else LogSort.TIMESTAMP_ASC
+
+            # New logs shift later pages when newest come first, so skip repeats.
+            logs: dict[UUID, Log] = {}
+            for offset in range(0, limit, LOG_PAGE_SIZE):
+                page_size = min(limit - offset, LOG_PAGE_SIZE)
                 page = await client.read_logs(
                     log_filter=log_filter,
                     limit=page_size,
-                    offset=len(logs),
-                    sort=LogSort.TIMESTAMP_ASC,
+                    offset=offset,
+                    sort=sort,
                 )
-                logs.extend(page)
+                logs.update((log.id, log) for log in page)
                 if len(page) < page_size:
+                    truncated = False
                     break
+            else:
+                truncated = True
 
             # Convert to LogEntry format
             log_entries: list[LogEntry] = []
-            for log in logs:
+            for log in logs.values():
                 log_entries.append(
                     {
                         "timestamp": log.timestamp.isoformat()
@@ -426,7 +434,7 @@ async def get_flow_run_logs(
                 "success": True,
                 "flow_run_id": flow_run_id,
                 "logs": log_entries,
-                "truncated": len(log_entries) >= limit,
+                "truncated": truncated,
                 "limit": limit,
                 "error": None,
             }

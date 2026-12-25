@@ -331,6 +331,12 @@ async def get_flow_run_logs(
     limit: Annotated[
         int, Field(description="Maximum number of log entries to return", ge=1, le=1000)
     ] = 100,
+    newest_first: Annotated[
+        bool,
+        Field(
+            description="Return the latest entries, newest first, instead of the oldest"
+        ),
+    ] = False,
     workspace_id: WorkspaceId | None = None,
 ) -> LogsResult:
     """Get execution logs for a flow run.
@@ -338,13 +344,18 @@ async def get_flow_run_logs(
     Retrieves log entries from the flow run execution,
     including timestamps, log levels, and messages.
 
+    Entries are oldest first by default, so a truncated result leaves out the
+    end of the run, where errors usually are. Use newest_first to read it.
+
     Examples:
         - Get logs: get_flow_run_logs(flow_run_id="...")
+        - See how a run ended: get_flow_run_logs(flow_run_id="...", newest_first=True)
         - Get more logs: get_flow_run_logs(flow_run_id="...", limit=500)
     """
     return await _prefect_client.get_flow_run_logs(
         flow_run_id,
         limit=limit,
+        newest_first=newest_first,
         workspace_id=workspace_id,
     )
 
