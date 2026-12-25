@@ -27,6 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="prefect-cloud:workspaces",
         help="OAuth scope to request.",
     )
+    parser.add_argument("--resource", help="Full MCP resource URL including /mcp.")
     return parser
 
 
@@ -37,6 +38,7 @@ def main() -> None:
             client_id=args.client_id,
             client_secret=args.client_secret,
             scope=args.scope,
+            resource=args.resource,
         )
     )
     print(token)

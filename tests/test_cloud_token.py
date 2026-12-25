@@ -31,6 +31,8 @@ def test_cloud_token_cli_prints_exchanged_token(
             "client-id",
             "--client-secret",
             "client-secret",
+            "--resource",
+            "https://prefect.fastmcp.app/mcp",
             "--scope",
             "prefect-cloud:workspaces",
         ],
@@ -43,6 +45,7 @@ def test_cloud_token_cli_prints_exchanged_token(
         {
             "client_id": "client-id",
             "client_secret": "client-secret",
+            "resource": "https://prefect.fastmcp.app/mcp",
             "scope": "prefect-cloud:workspaces",
         }
     ]
